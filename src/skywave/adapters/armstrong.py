@@ -84,7 +84,16 @@ class ArmstrongAdapter(ModemAdapter):
         self.direction = os.environ.get("SKYW_DIRECTION", "ab").strip() or "ab"
         # Stations that reported CONNECTED / DISCONNECTED on their control port
         # (`scan_telemetry`): the orderly close in `teardown_stations` waits on them.
-        self._linked, self._down = set(), set()
+        self._linked, self._down, self._eof = set(), set(), set()
+        # Orderly-close bound (teardown_stations), validated here so a bad value
+        # fails the cell at construction, not inside the run's `finally`.
+        _cw = os.environ.get("SKYW_CLOSE_WAIT_S", "").strip()
+        try:
+            self.close_wait_s = float(_cw) if _cw else 120.0
+        except ValueError:
+            raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: not a number of seconds") from None
+        if self.close_wait_s < 0:
+            raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: must be >= 0 (0 = the old fixed 2 s)")
         if self.direction not in ("ab", "ba"):
             raise RuntimeError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
         # Connect-then-fade cells: hold the data phase off until SIM_ATTEN_SCHEDULE's
@@ -370,18 +379,29 @@ class ArmstrongAdapter(ModemAdapter):
         elif line.startswith("DISCONNECTED"):
             self._down.add(station)
 
+    # Seconds kept clear of the runner's hard kill (`SKYW_KILL_AT`) for what follows
+    # the close wait: the base SIGTERM, 2 x 10 s station-exit waits, channel teardown.
+    KILL_RESERVE_S = 30.0
+
     def _wait_closed(self, deadline):
-        """Pump both control sockets until every station that reported CONNECTED
-        has reported DISCONNECTED (or closed its socket), or `deadline`."""
-        while time.time() < deadline and not self._linked <= self._down:
-            r, _, _ = select.select([self.a, self.b], [], [], 0.3)
+        """Pump the control sockets until every station that reported CONNECTED has
+        reported DISCONNECTED or closed its socket (EOF), until `deadline`, or until
+        a SIGTERM (`_terminating`) asks the run to wrap up."""
+        def gone():
+            return self._down | self._eof
+        while (time.time() < deadline and not self._linked <= gone()
+               and not getattr(self, "_terminating", False)):
+            live = [s for s in (self.a, self.b) if self.nm[s] not in self._eof]
+            if not live:
+                return
+            r, _, _ = select.select(live, [], [], 0.3)
             for s in r:
                 try:
                     d = s.recv(4096)
                 except OSError:
                     continue
                 if not d:
-                    self._down.add(self.nm[s])   # control socket EOF: it is gone
+                    self._eof.add(self.nm[s])    # control socket EOF: it is gone
                     continue
                 self.buf[s] += d
                 while b"\r" in self.buf[s]:
@@ -397,7 +417,11 @@ class ArmstrongAdapter(ModemAdapter):
         # 2 s cut the close short: 1 orderly close in 1 211 sessions of
         # `v2ack-accept`. SKYW_CLOSE_WAIT_S=0 restores the old 2 s sleep. A row that
         # never connected, or whose link already ended, waits for nothing.
-        wait_s = float(os.environ.get("SKYW_CLOSE_WAIT_S", "120").strip() or "120")
+        # The wait is clamped to the runner's hard kill (`SKYW_KILL_AT`, exported by
+        # sweep_runner) less KILL_RESERVE_S, so the close never costs the row its
+        # cleanup; `state` reads down (DISCONNECTED), eof (control socket closed
+        # without one), open (still linked at the bound) or never (no CONNECTED).
+        wait_s = self.close_wait_s
         try:
             if self.a is not None:
                 self._snd(self.a, "DISCONNECT")
@@ -405,15 +429,24 @@ class ArmstrongAdapter(ModemAdapter):
                     time.sleep(2)
                 else:
                     t0 = time.time()
-                    self._wait_closed(t0 + wait_s)
+                    deadline = t0 + wait_s
+                    kill_at = os.environ.get("SKYW_KILL_AT", "").strip()
+                    if kill_at:
+                        try:
+                            deadline = min(deadline, float(kill_at) - self.KILL_RESERVE_S)
+                        except ValueError:
+                            pass
+                    self._wait_closed(deadline)
                     state = {n: ("down" if n in self._down
+                                 else "eof" if n in self._eof
                                  else "open" if n in self._linked else "never")
                              for n in ("A", "B")}
                     print(f"TEARDOWN close A={state['A']} B={state['B']} "
                           f"waited={time.time() - t0:.1f}s bound={wait_s:.0f}s", flush=True)
-        except OSError:
+        except (OSError, KeyError):
             pass
-        super().teardown_stations()      # SIGTERM the armstrong processes
+        finally:
+            super().teardown_stations()  # SIGTERM the armstrong processes, always
         # Wait for each station to EXIT (bounded) before the channel is torn
         # down and the runner moves on: the next cell's preclean pkill -9 of
         # armstrong landed inside ~2.8 s of the SIGTERM on S1 (2026-09-10), and

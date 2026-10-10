@@ -359,7 +359,7 @@ def test_teardown_counts_a_closed_control_socket_as_down(monkeypatch, sock_dir, 
     a_far.sendall(b"DISCONNECTED\r")
     b_far.close()                       # B exited without a line
     ad.teardown_stations()
-    assert "TEARDOWN close A=down B=down" in capsys.readouterr().out
+    assert "TEARDOWN close A=down B=eof" in capsys.readouterr().out
 
 
 def test_close_wait_zero_restores_the_old_fixed_sleep(monkeypatch, sock_dir, capsys):
@@ -372,3 +372,78 @@ def test_close_wait_zero_restores_the_old_fixed_sleep(monkeypatch, sock_dir, cap
     ad.teardown_stations()
     assert slept == [2]
     assert "TEARDOWN close" not in capsys.readouterr().out
+
+
+def test_one_station_eof_while_the_other_stays_linked_does_not_spin(monkeypatch, sock_dir, capsys):
+    monkeypatch.setenv("SKYW_CLOSE_WAIT_S", "1")
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    a_far, b_far, _ = _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    ad.on_line("B", "CONNECTED W1ANS W1CAL 2300")
+    a_far.close()                       # A gone; B stays linked and silent
+    import select as _select
+    real, calls = _select.select, []
+    monkeypatch.setattr("skywave.adapters.armstrong.select.select",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    ad.teardown_stations()
+    del b_far
+    assert "TEARDOWN close A=eof B=open" in capsys.readouterr().out
+    assert len(calls) < 20, f"busy-spun on an EOF'd socket: {len(calls)} selects in 1 s"
+
+
+def test_close_wait_is_clamped_inside_the_runners_hard_kill(monkeypatch, sock_dir, capsys):
+    ad = _mk_adapter(monkeypatch, sock_dir)       # default 120 s bound
+    far = _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    monkeypatch.setenv("SKYW_KILL_AT", f"{time.time() + ad.KILL_RESERVE_S + 1:.3f}")
+    t0 = time.time()
+    ad.teardown_stations()
+    del far
+    assert time.time() - t0 < 3, "the wait must end KILL_RESERVE_S before the kill"
+    assert "TEARDOWN close A=open" in capsys.readouterr().out
+
+
+def test_a_sigterm_during_teardown_ends_the_wait(monkeypatch, sock_dir, capsys):
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    far = _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    ad._terminating = True
+    t0 = time.time()
+    ad.teardown_stations()
+    del far
+    assert time.time() - t0 < 1
+
+
+@pytest.mark.parametrize("bad", ["soon", "-5"])
+def test_close_wait_bad_value_raises_at_construction(monkeypatch, sock_dir, bad):
+    monkeypatch.setenv("SKYW_CLOSE_WAIT_S", bad)
+    with pytest.raises(ValueError, match="SKYW_CLOSE_WAIT_S"):
+        _mk_adapter(monkeypatch, sock_dir)
+
+
+def test_runner_kill_pad_covers_the_default_close_wait(monkeypatch, sock_dir):
+    from skywave.sweep_runner import BUILTIN_ADAPTERS
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    assert BUILTIN_ADAPTERS["armstrong"]["kill_pad"] >= 90 + ad.close_wait_s
+
+
+def test_a_sigterm_before_teardown_exits_through_finally(monkeypatch, sock_dir):
+    import signal, threading, os as _os
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    ran = []
+    monkeypatch.setattr(ad, "preclean_patterns", lambda: [])
+    monkeypatch.setattr(ad, "launch_channel", lambda: None)
+    monkeypatch.setattr(ad, "start_stations", lambda: None)
+    monkeypatch.setattr(ad, "wait_ready", lambda d: True)
+    monkeypatch.setattr(ad, "link_connect", lambda d: time.sleep(5) or True)
+    monkeypatch.setattr(ad, "teardown_stations", lambda: ran.append("stations"))
+    monkeypatch.setattr(ad, "teardown_channel", lambda: ran.append("channel"))
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        threading.Timer(0.2, lambda: _os.kill(_os.getpid(), signal.SIGTERM)).start()
+        with pytest.raises(SystemExit) as e:
+            ad.run()
+        assert e.value.code == 128 + signal.SIGTERM
+        assert ran == ["stations", "channel"], "the finally must run on the runner's kill"
+    finally:
+        signal.signal(signal.SIGTERM, prev)

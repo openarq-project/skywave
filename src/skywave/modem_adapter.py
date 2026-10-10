@@ -266,6 +266,20 @@ class ModemAdapter(abc.ABC):
         """Template method: the full adapter lifecycle. Returns a process exit code
         (0 = intact delivery, 2 = partial/failed transfer, 1 = connect failure)."""
         cfg = self.cfg
+        # The runner's hard kill is `timeout` (SIGTERM). Without a handler Python dies
+        # without running `finally`, orphaning the stations and losing their final
+        # logs. Before teardown, SIGTERM exits through `finally`; during teardown it
+        # only sets `_terminating`, which ends a bounded wait (2026-10-10).
+        self._terminating, self._in_teardown = False, False
+
+        def _on_term(signum, frame):
+            self._terminating = True
+            if not self._in_teardown:
+                raise SystemExit(128 + signum)
+        try:
+            signal.signal(signal.SIGTERM, _on_term)
+        except ValueError:           # not the main thread (embedded use): leave as is
+            pass
         for pat in self.preclean_patterns():
             sp.run(["pkill", "-9", "-f", pat], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         try:
@@ -319,6 +333,7 @@ class ModemAdapter(abc.ABC):
             print("RESULT_JSON " + json.dumps(res.as_dict()), flush=True)
             return 0 if (got >= cfg.payload_bytes and intact) else 2
         finally:
+            self._in_teardown = True
             self.teardown_stations()
             self.teardown_channel()
 

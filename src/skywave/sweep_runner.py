@@ -88,7 +88,8 @@ BUILTIN_ADAPTERS = {
     # Device-free, wall-clock-free Mercury: -x sock on the lockstep virtual-time
     # sock transport (8 kHz mono cable). Needs a Mercury build with -x sock.
     "mercury_sock": {"module": "skywave.adapters.mercury_sock", "kill_pad": 80, "extra_env": {}},
-    "armstrong": {"module": "skywave.adapters.armstrong", "kill_pad": 90, "extra_env": {}},
+    # armstrong: 90 + its default orderly-close wait (SKYW_CLOSE_WAIT_S, 120 s, 2026-10-10).
+    "armstrong": {"module": "skywave.adapters.armstrong", "kill_pad": 210, "extra_env": {}},
     "ardop":     {"module": "skywave.adapters.ardop",     "kill_pad": 90, "extra_env": {}},
     # VARA needs two VARA.exe instances already listening on 8300/8310 (external
     # up/down lifecycle; VARA.exe persists across cells). See adapters/vara.py.
@@ -761,6 +762,9 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     attempts = 2  # one extra try, consumed ONLY on a connect-type failure (Mercury HD race)
     for att in range(attempts):
         t0 = time.time()
+        # The hard kill's wall instant, so an adapter can bound its own teardown
+        # waits inside it (armstrong's orderly close, 2026-10-10).
+        env["SKYW_KILL_AT"] = f"{t0 + kill:.3f}"
         # Stream + timestamp each line as it arrives ("[+12.345] <line>") instead of a
         # blind redirect: neither the adapters nor channel_sim stamp their own output, so
         # without this, "time to connect" cannot be recovered after the fact -- only

@@ -82,6 +82,9 @@ class ArmstrongAdapter(ModemAdapter):
         # (the CONNECT handshake is unchanged) but B (the answerer) sends the
         # payload and A receives it. See link_connect() for where this is applied.
         self.direction = os.environ.get("SKYW_DIRECTION", "ab").strip() or "ab"
+        # Stations that reported CONNECTED / DISCONNECTED on their control port
+        # (`scan_telemetry`): the orderly close in `teardown_stations` waits on them.
+        self._linked, self._down = set(), set()
         if self.direction not in ("ab", "ba"):
             raise RuntimeError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
         # Connect-then-fade cells: hold the data phase off until SIM_ATTEN_SCHEDULE's
@@ -361,11 +364,53 @@ class ArmstrongAdapter(ModemAdapter):
         s = re.search(r"\bSN ([0-9.]+)", line)
         if s:
             self.snrs.append(float(s.group(1)))
+        if line.startswith("CONNECTED"):
+            self._linked.add(station)
+            self._down.discard(station)
+        elif line.startswith("DISCONNECTED"):
+            self._down.add(station)
+
+    def _wait_closed(self, deadline):
+        """Pump both control sockets until every station that reported CONNECTED
+        has reported DISCONNECTED (or closed its socket), or `deadline`."""
+        while time.time() < deadline and not self._linked <= self._down:
+            r, _, _ = select.select([self.a, self.b], [], [], 0.3)
+            for s in r:
+                try:
+                    d = s.recv(4096)
+                except OSError:
+                    continue
+                if not d:
+                    self._down.add(self.nm[s])   # control socket EOF: it is gone
+                    continue
+                self.buf[s] += d
+                while b"\r" in self.buf[s]:
+                    ln, self.buf[s] = self.buf[s].split(b"\r", 1)
+                    self.on_line(self.nm[s], ln.decode(errors="replace").strip())
 
     def teardown_stations(self):
+        # Orderly close (2026-10-10, owner ruling on the V acceptance call 4): after
+        # DISCONNECT, wait -- bounded by SKYW_CLOSE_WAIT_S, default 120 s -- for every
+        # station that connected to report the link down before SIGTERM, so the
+        # teardown POLL exchange completes and each `session summary` records it
+        # (`reason=Requested`, `teardown_polls`, `teardown_unacked`). The old fixed
+        # 2 s cut the close short: 1 orderly close in 1 211 sessions of
+        # `v2ack-accept`. SKYW_CLOSE_WAIT_S=0 restores the old 2 s sleep. A row that
+        # never connected, or whose link already ended, waits for nothing.
+        wait_s = float(os.environ.get("SKYW_CLOSE_WAIT_S", "120").strip() or "120")
         try:
             if self.a is not None:
-                self._snd(self.a, "DISCONNECT"); time.sleep(2)
+                self._snd(self.a, "DISCONNECT")
+                if wait_s <= 0:
+                    time.sleep(2)
+                else:
+                    t0 = time.time()
+                    self._wait_closed(t0 + wait_s)
+                    state = {n: ("down" if n in self._down
+                                 else "open" if n in self._linked else "never")
+                             for n in ("A", "B")}
+                    print(f"TEARDOWN close A={state['A']} B={state['B']} "
+                          f"waited={time.time() - t0:.1f}s bound={wait_s:.0f}s", flush=True)
         except OSError:
             pass
         super().teardown_stations()      # SIGTERM the armstrong processes

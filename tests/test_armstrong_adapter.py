@@ -291,3 +291,84 @@ def test_data_hold_bad_value_raises_at_construction(monkeypatch, sock_dir, bad):
     monkeypatch.setenv("SKYW_DATA_HOLD_AFTER_STEP_S", bad)
     with pytest.raises(RuntimeError):
         _mk_adapter(monkeypatch, sock_dir)
+
+
+# ---- orderly close (2026-10-10, V acceptance call 4) ----------------------
+import socket as _socket
+
+
+def _wire_control(monkeypatch, ad):
+    """Give the adapter two real control sockets (socketpairs) with the far
+    ends returned, and stub the base class's SIGTERM step."""
+    a, a_far = _socket.socketpair()
+    b, b_far = _socket.socketpair()
+    for s in (a, b):
+        s.setblocking(False)
+    ad.a, ad.b = a, b
+    ad.nm = {a: "A", b: "B"}
+    ad.buf = {a: b"", b: b""}
+    sent = []
+    monkeypatch.setattr(ad, "_snd", lambda s, c: sent.append((ad.nm[s], c)))
+    monkeypatch.setattr("skywave.modem_adapter.ModemAdapter.teardown_stations",
+                        lambda self: None)
+    return a_far, b_far, sent
+
+
+def test_teardown_waits_for_both_stations_to_report_the_link_down(monkeypatch, sock_dir, capsys):
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    a_far, b_far, sent = _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    ad.on_line("B", "CONNECTED W1ANS W1CAL 2300")
+    a_far.sendall(b"PTT ON\rDISCONNECTED\r")
+    b_far.sendall(b"DISCONNECTED\r")
+    t0 = time.time()
+    ad.teardown_stations()
+    assert ("A", "DISCONNECT") in sent
+    out = capsys.readouterr().out
+    assert "TEARDOWN close A=down B=down" in out
+    assert time.time() - t0 < 5, "returned as soon as both were down"
+
+
+def test_teardown_close_wait_is_bounded(monkeypatch, sock_dir, capsys):
+    monkeypatch.setenv("SKYW_CLOSE_WAIT_S", "1")
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    far = _wire_control(monkeypatch, ad)  # keep the far ends open: EOF would read as down
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    ad.on_line("B", "CONNECTED W1ANS W1CAL 2300")
+    t0 = time.time()
+    ad.teardown_stations()
+    del far
+    assert 0.9 <= time.time() - t0 < 3
+    assert "TEARDOWN close A=open B=open" in capsys.readouterr().out
+
+
+def test_teardown_waits_for_nothing_when_the_link_never_came_up(monkeypatch, sock_dir, capsys):
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    _wire_control(monkeypatch, ad)
+    t0 = time.time()
+    ad.teardown_stations()
+    assert time.time() - t0 < 1, "a fail_connect row must not idle the bound"
+    assert "TEARDOWN close A=never B=never" in capsys.readouterr().out
+
+
+def test_teardown_counts_a_closed_control_socket_as_down(monkeypatch, sock_dir, capsys):
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    a_far, b_far, _ = _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    ad.on_line("B", "CONNECTED W1ANS W1CAL 2300")
+    a_far.sendall(b"DISCONNECTED\r")
+    b_far.close()                       # B exited without a line
+    ad.teardown_stations()
+    assert "TEARDOWN close A=down B=down" in capsys.readouterr().out
+
+
+def test_close_wait_zero_restores_the_old_fixed_sleep(monkeypatch, sock_dir, capsys):
+    monkeypatch.setenv("SKYW_CLOSE_WAIT_S", "0")
+    ad = _mk_adapter(monkeypatch, sock_dir)
+    _wire_control(monkeypatch, ad)
+    ad.on_line("A", "CONNECTED W1CAL W1ANS 2300")
+    slept = []
+    monkeypatch.setattr("skywave.adapters.armstrong.time.sleep", lambda s: slept.append(s))
+    ad.teardown_stations()
+    assert slept == [2]
+    assert "TEARDOWN close" not in capsys.readouterr().out

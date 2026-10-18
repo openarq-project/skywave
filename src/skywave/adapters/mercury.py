@@ -46,9 +46,20 @@ class MercuryAdapter(ModemAdapter):
     A_PORT, B_PORT = 8300, 8310          # A = answerer, B = caller
     ready_timeout_s = 15.0
     connect_timeout_s = 150.0
+    # Per-CONNECT-attempt window and attempt count. The defaults (45 s x 3 inside the
+    # 150 s budget) are the instrument every corpus through 2026-10-17 measured; they
+    # stay byte-identical unless SKYW_MERCURY_ATTEMPT_S / SKYW_MERCURY_ATTEMPTS is set.
+    # Mercury >= 1.9.18 sends its MFSK CALL ~27 s after CONNECT and its ACCEPT reaches
+    # the caller ~54 s in, so a 45 s window aborts every MFSK connect (MERCURY-REFRESH2,
+    # 2026-10-17: 47/48 heard-and-aborted at d24/off). Widening the window raises the
+    # connect budget to fit; the runner's hard kill must grow with it
+    # (SKYW_KILL_PAD_EXTRA, sweep_runner).
+    attempt_s = 45.0
+    attempts = 3
 
     def __init__(self, cfg):
         super().__init__(cfg)
+        self._connect_window_from_env()
         self.merc = os.environ.get("MERCURY_BIN", "").strip() or "mercury"
         # Establish (and, if pinned, enforce) which Mercury this is BEFORE anything
         # is launched -- a pin violation must cost zero airtime and leave no
@@ -124,12 +135,12 @@ class MercuryAdapter(ModemAdapter):
         self._snd(self.a, "MYCALL W1ABC"); self._snd(self.b, "MYCALL W2XYZ")
         self._pump(time.time() + 1)
         self._snd(self.a, "LISTEN ON"); time.sleep(0.5)
-        for attempt in range(1, 4):
+        for attempt in range(1, self.attempts + 1):
             self._snd(self.b, "CONNECT W2XYZ W1ABC")
-            if self._pump(min(deadline, time.time() + 45),
+            if self._pump(min(deadline, time.time() + self.attempt_s),
                           stop=lambda t: t.startswith("CONNECTED")):
                 return True
-            print(f"  (connect {attempt}/3 failed; retry)", flush=True)
+            print(f"  (connect {attempt}/{self.attempts} failed; retry)", flush=True)
             self._snd(self.b, "ABORT"); time.sleep(3)
             self._snd(self.a, "LISTEN ON"); time.sleep(0.5)
         return False
@@ -179,6 +190,35 @@ class MercuryAdapter(ModemAdapter):
         super().teardown_stations()      # SIGTERM the mercury processes
         for pat in ["arecord -D plughw", "aplay -D plughw"]:
             sp.run(["pkill", "-9", "-f", pat], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+    def _connect_window_from_env(self):
+        """SKYW_MERCURY_ATTEMPT_S / SKYW_MERCURY_ATTEMPTS: loud on a bad value, silent
+        (and the instrument unchanged) when neither is set."""
+        a = os.environ.get("SKYW_MERCURY_ATTEMPT_S", "").strip()
+        n = os.environ.get("SKYW_MERCURY_ATTEMPTS", "").strip()
+        if not a and not n:
+            return
+        self.attempt_s = float(a) if a else self.attempt_s
+        self.attempts = int(n) if n else self.attempts
+        if not (self.attempt_s > 0 and self.attempts >= 1):
+            raise ValueError(f"SKYW_MERCURY_ATTEMPT_S={a!r} / SKYW_MERCURY_ATTEMPTS={n!r}: "
+                             "need a window > 0 and at least 1 attempt")
+        # Each failed attempt costs its window plus the 3.5 s ABORT/LISTEN pause.
+        self.connect_timeout_s = max(150.0, self.attempts * (self.attempt_s + 3.5) + 5.0)
+        print(f"mercury connect window: attempts={self.attempts} attempt_s={self.attempt_s:g} "
+              f"budget_s={self.connect_timeout_s:g}", flush=True)
+        # Fail closed if the runner's hard kill cannot hold the widened budget: a row
+        # SIGTERMed mid-transfer would score as 'timeout', silently. Same exit code as
+        # the pin gate (3): a configuration error, not a transfer outcome.
+        kill_at = os.environ.get("SKYW_KILL_AT", "").strip()
+        if kill_at:
+            need = (self.ready_timeout_s + self.connect_timeout_s
+                    + float(self.cfg.timeout_s) + 15.0)
+            have = float(kill_at) - time.time()
+            if have < need:
+                print(f"MERCURY_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
+                      f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
+                raise SystemExit(3)
 
     # ---- helpers ----
     def _snd(self, s, c):

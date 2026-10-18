@@ -305,7 +305,7 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         env.setdefault("SIM_LOG", stats + ".sim.log")
         env.update(cfg["extra_env"])
         print(f"measuring {modem} TX peak ({label}, payload={payload} B) ...", flush=True)
-        kill = int(timeout) + cfg["kill_pad"]
+        kill = int(timeout) + kill_pad(cfg)
         sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
                cwd=BENCH_ROOT, env=skywave.child_env(env))
         for sfx in (".11", ".22"):                 # both directions
@@ -487,6 +487,20 @@ def write_progress_curve(path, curve):
         for t, n in curve:
             w.writerow([f"{t:.1f}", n])
     return path
+
+
+def kill_pad(cfg):
+    """The modem's kill_pad plus SKYW_KILL_PAD_EXTRA (default 0). An adapter whose
+    connect budget was widened by env (Mercury's SKYW_MERCURY_ATTEMPT_S) needs the
+    hard kill to grow by the same amount, or a slow connect followed by a full-length
+    transfer is SIGTERMed as a 'timeout' row. Loud on a bad value."""
+    extra = os.environ.get("SKYW_KILL_PAD_EXTRA", "").strip()
+    if not extra:
+        return cfg["kill_pad"]
+    x = int(extra)
+    if x < 0:
+        raise ValueError(f"SKYW_KILL_PAD_EXTRA={extra!r}: must be >= 0")
+    return cfg["kill_pad"] + x
 
 
 class StallWatch:
@@ -756,7 +770,7 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     # in _sock_rig() until they do.
     env.setdefault("SIM_LOG", os.path.join(LOGDIR, base + ".sim.log"))
     env.update(cfg["extra_env"])
-    kill = int(tmo) + cfg["kill_pad"]
+    kill = int(tmo) + kill_pad(cfg)
     stall_cfg = stall_config()      # validated once per cell; 0.0 = off
     stall_fired = False
     attempts = 2  # one extra try, consumed ONLY on a connect-type failure (Mercury HD race)

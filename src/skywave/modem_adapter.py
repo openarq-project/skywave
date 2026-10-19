@@ -141,6 +141,14 @@ class ModemAdapter(abc.ABC):
     ready_timeout_s = 15.0           # how long to wait for both stations to accept control
     connect_timeout_s = 140.0        # overall budget for link_connect (incl. its retries)
 
+    # Per-CONNECT-attempt window, for adapters whose link_connect loops CONNECT/ABORT.
+    # None = this adapter has no window knob. An adapter that sets attempt_s calls
+    # _connect_window_from_env() from its __init__; unset env leaves its instrument
+    # byte-identical.
+    attempt_s = None
+    attempts = 3
+    attempt_pause_s = 3.5            # the ABORT/LISTEN pause between failed attempts
+
     def __init__(self, cfg: AdapterConfig):
         self.cfg = cfg
         self._sim = None             # channel_sim Popen (a session leader); torn down in run()
@@ -149,6 +157,40 @@ class ModemAdapter(abc.ABC):
         self.snrs = []               # telemetry: observed SN samples (sn_med = median)
         self._prog_t0 = None         # transfer-start mark; None = progress() is a no-op
         self._prog_next = float("inf")
+
+    def _connect_window_from_env(self):
+        """SKYW_<NAME>_ATTEMPT_S / SKYW_<NAME>_ATTEMPTS: the per-attempt CONNECT window
+        and attempt count (first Mercury, 2026-10-17; armstrong and VARA 2026-10-19,
+        whose deep floors the fixed window censored). Loud on a bad value; silent, and
+        the instrument unchanged, when neither is set."""
+        up = self.name.upper()
+        a = os.environ.get(f"SKYW_{up}_ATTEMPT_S", "").strip()
+        n = os.environ.get(f"SKYW_{up}_ATTEMPTS", "").strip()
+        if not a and not n:
+            return
+        self.attempt_s = float(a) if a else self.attempt_s
+        self.attempts = int(n) if n else self.attempts
+        if not (self.attempt_s > 0 and self.attempts >= 1):
+            raise ValueError(f"SKYW_{up}_ATTEMPT_S={a!r} / SKYW_{up}_ATTEMPTS={n!r}: "
+                             "need a window > 0 and at least 1 attempt")
+        # Each failed attempt costs its window plus the ABORT/LISTEN pause; the budget
+        # never shrinks below the adapter's own default.
+        self.connect_timeout_s = max(type(self).connect_timeout_s,
+                                     self.attempts * (self.attempt_s + self.attempt_pause_s) + 5.0)
+        print(f"{self.name} connect window: attempts={self.attempts} attempt_s={self.attempt_s:g} "
+              f"budget_s={self.connect_timeout_s:g}", flush=True)
+        # Fail closed if the runner's hard kill cannot hold the widened budget: a row
+        # SIGTERMed mid-transfer would score as 'timeout', silently. Same exit code as
+        # the pin gate (3): a configuration error, not a transfer outcome.
+        kill_at = os.environ.get("SKYW_KILL_AT", "").strip()
+        if kill_at:
+            need = (self.ready_timeout_s + self.connect_timeout_s
+                    + float(self.cfg.timeout_s) + 15.0)
+            have = float(kill_at) - time.time()
+            if have < need:
+                print(f"{up}_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
+                      f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
+                raise SystemExit(3)
 
     # ---------------- modem-specific hooks ----------------
     def preclean_patterns(self):

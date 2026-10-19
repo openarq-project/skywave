@@ -291,3 +291,26 @@ def test_disconnect_mid_session_aborts_promptly(fast_think, monkeypatch):
     assert rc == 2 and sj["abort"].startswith("disconnected")
     assert time.time() - t < 20
     assert sj["disconnects"]
+
+
+def test_session_budget_runs_on_bench_time(fast_think):
+    # a virtual clock that races ahead: the session must end at cfg.timeout_s of
+    # BENCH time, long before the wall deadline
+    link = FakeLink(delay=0.01)
+    cls = make_adapter(link)
+    t_start = time.time()
+
+    class Fast(cls):
+        def bench_time(self):
+            return t_start + (time.time() - t_start) * 50.0
+
+        def session_endpoints(self):
+            link.stop = True                       # nothing is ever delivered
+            return super().session_endpoints()
+    buf = io.StringIO()
+    t = time.time()
+    with contextlib.redirect_stdout(buf):
+        rc = run_adapter(Fast, argv=["4096", "100"], env={"SKYW_SESSION": "hf-checkin"})
+    assert rc == 2 and time.time() - t < 10
+    sj = json.loads(re.search(r"^SESSION_JSON (.*)$", buf.getvalue(), re.M).group(1))
+    assert sj["abort"] == "deadline" and sj["session_s"] >= 100

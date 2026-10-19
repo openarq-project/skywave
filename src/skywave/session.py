@@ -199,7 +199,13 @@ def run_session(adapter, preset, deadline):
     disc = []                          # (t, station, line): DISCONNECTED seen in-session
     print(f"SESSION start preset={preset} turns={len(turns)} "
           f"bytes={sum(len(t.data) for t in turns)}", flush=True)
-    while i < len(turns) and time.time() < deadline and abort is None:
+    # The budget runs on BOTH clocks: wall `deadline` (the runner's contract) and
+    # the session budget on bench_time(), so a virtual-clock rig ends at its own
+    # signal-time budget instead of idling to the wall deadline after the sim
+    # stopped advancing (dev smoke 2026-10-19, mercury_sock fm-up3).
+    budget = float(adapter.cfg.timeout_s)
+    while (i < len(turns) and time.time() < deadline and now() - t0 < budget
+           and abort is None):
         adapter.progress(len(delivered) + len(cur))
         t = turns[i]
         # A B2F peer only writes after its OWN modem reports CONNECTED: the CMS

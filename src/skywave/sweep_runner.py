@@ -725,7 +725,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     # timeout x speedup of signal time, and every marginal cell flips optimistic
     # (partial->ok) vs a real-time corpus (the virtval-2026-07-23 deep-AWGN artifact).
     # setdefault: an explicit operator export wins; a cell env (applied below) too.
-    env.setdefault("SIM_MAX_VIRTUAL_S", str(tmo))
+    # A session cell's budget starts AFTER connect, and its connect can take
+    # minutes at depth: cap the virtual run at budget + connect headroom so the
+    # sim never stops before the session's own (bench-time) budget does.
+    env.setdefault("SIM_MAX_VIRTUAL_S", str(tmo + 600 if cell.get("session") else tmo))
     # Per-cell channel env (SIM_* only; validated in main): impairments beyond the
     # first-class fields -- asymmetric SIM_SIGMA_AB/BA, SIM_TR_JITTER_MS, SIM_QRM_*,
     # a SIM_TR_UNKEY_MS override, ... Applied AFTER the runner defaults (so a cell

@@ -195,6 +195,8 @@ def run_session(adapter, preset, deadline):
     ready_at = t0 + THINK_S[turns[0].src]
     in_flight = False
     r = None
+    adapter._session_t0 = t0
+    disc = []                          # (t, station, line): DISCONNECTED seen in-session
     print(f"SESSION start preset={preset} turns={len(turns)} "
           f"bytes={sum(len(t.data) for t in turns)}", flush=True)
     while i < len(turns) and time.time() < deadline and abort is None:
@@ -213,7 +215,10 @@ def run_session(adapter, preset, deadline):
             print(f"SESSION turn {i} {t.label} {t.src}->{t.dst} {len(t.data)} B written", flush=True)
         wl = [s for s in (caller, answerer) if out[s]]
         try:
-            rd, wr, _ = select.select([caller, answerer] + ctrl, wl, [], 0.2)
+            # Wake at ready_at, not on the next 0.2 s tick, so think time is not
+            # quantized up (adversarial review L1).
+            wait = 0.2 if in_flight else max(0.01, min(0.2, ready_at - now()))
+            rd, wr, _ = select.select([caller, answerer] + ctrl, wl, [], wait)
         except (OSError, ValueError) as e:
             abort = f"select: {e}"
             break
@@ -259,6 +264,15 @@ def run_session(adapter, preset, deadline):
                     if line and line not in ("PTT ON", "PTT OFF", "IAMALIVE") \
                             and not line.startswith("BUFFER"):
                         print(f"  <- {adapter.nm[s]}: {line}", flush=True)
+                    # A link drop ends the session at once instead of idling to the
+                    # deadline (review M3). Only once BOTH stations are up and 5 s
+                    # past the start: Mercury can print a stale DISCONNECTED right
+                    # after a retried CONNECT succeeds.
+                    if line.startswith("DISCONNECTED"):
+                        disc.append((round(now() - t0, 3), adapter.nm[s], line))
+                        if (len(adapter._connected_at) >= 2 and now() - t0 >= 5.0
+                                and abort is None):
+                            abort = f"disconnected {adapter.nm[s]}"
         if in_flight and len(cur) >= len(t.data):
             r["t_done"] = round(now() - t0, 3)
             rec.append(r)
@@ -275,6 +289,7 @@ def run_session(adapter, preset, deadline):
     if in_flight:
         rec.append(r)
     t_end = now() - t0
+    adapter._session_t_end = t0 + (rec[-1]["t_done"] if i == len(turns) else t_end)
     done = i == len(turns)
     msgs = [x for x in rec if x["kind"] == "msg" and x["t_done"] is not None]
     summary = {
@@ -288,6 +303,7 @@ def run_session(adapter, preset, deadline):
         "bytes_up": sum(len(x.data) for x in turns if x.src == CALLER),
         "bytes_down": sum(len(x.data) for x in turns if x.src == ANSWERER),
         "stray": stray, "connected": sorted(adapter._connected_at),
+        "disconnects": disc,
         "turns": rec,
     }
     print("SESSION_JSON " + json.dumps(summary), flush=True)

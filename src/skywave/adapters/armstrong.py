@@ -103,6 +103,8 @@ class ArmstrongAdapter(ModemAdapter):
             raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: not a number of seconds") from None
         if self.close_wait_s < 0:
             raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: must be >= 0 (0 = the old fixed 2 s)")
+        # A session cell's kill-budget check (ModemAdapter) counts the orderly close.
+        self.session_teardown_s = self.close_wait_s + 15.0
         if self.direction not in ("ab", "ba"):
             raise RuntimeError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
         # Connect-then-fade cells: hold the data phase off until SIM_ATTEN_SCHEDULE's

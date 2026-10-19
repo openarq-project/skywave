@@ -244,3 +244,50 @@ def test_roles_follow_the_adapter_not_the_letters(fast_think):
     rc, txt, sj, st = run(link, "hf-send1", roles=("B", "A"))
     assert rc == 0 and sj["complete"]
     assert st["connect_modem_s"] is not None
+
+
+def test_total_s_is_absolute_from_first_connect_and_never_double_counts(fast_think):
+    # answerer reports CONNECTED first (VARA's order): total_s must still equal
+    # last delivery - first CONNECT, not connect_modem_s + session_s.
+    link = FakeLink()
+    rc, txt, sj, st = run(link, "hf-checkin")
+    assert rc == 0
+    assert st["total_s"] is not None and st["connect_modem_s"] is not None
+    assert st["total_s"] <= st["connect_modem_s"] + st["session_s"] + 0.05
+    assert st["session_s"] == pytest.approx(sj["session_s"], abs=1e-3)
+    assert st["connect_cmds"] == 1
+
+
+def test_kill_budget_short_fails_closed():
+    link = FakeLink()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = run_adapter(make_adapter(link), argv=["4096", "600"],
+                         env={"SKYW_SESSION": "hf-checkin",
+                              "SKYW_KILL_AT": str(time.time() + 100)})
+    assert rc == 3 and "SESSION_KILL_BUDGET_SHORT" in buf.getvalue()
+
+
+def test_disconnect_mid_session_aborts_promptly(fast_think, monkeypatch):
+    link = FakeLink(delay=0.01)
+    cls = make_adapter(link)
+
+    class Dropper(cls):
+        def session_endpoints(self):
+            ends = super().session_endpoints()
+            # after both are up and the 5 s grace, the caller's modem drops the link
+            def drop():
+                time.sleep(6.0)
+                link.ctl_m["C"].sendall(b"DISCONNECTED\r")
+                link.stop = True          # and nothing more is relayed
+            threading.Thread(target=drop, daemon=True).start()
+            return ends
+    monkeypatch.setitem(ws.THINK_S, ws.ANSWERER, 3.0)   # keep the session open past 6 s
+    buf = io.StringIO()
+    t = time.time()
+    with contextlib.redirect_stdout(buf):
+        rc = run_adapter(Dropper, argv=["4096", "60"], env={"SKYW_SESSION": "fm-up3"})
+    sj = json.loads(re.search(r"^SESSION_JSON (.*)$", buf.getvalue(), re.M).group(1))
+    assert rc == 2 and sj["abort"].startswith("disconnected")
+    assert time.time() - t < 20
+    assert sj["disconnects"]

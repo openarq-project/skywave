@@ -268,9 +268,9 @@ class VaraAdapter(ModemAdapter):
     def session_endpoints(self):
         # transfer() opens the data ports; a session cell skips transfer().
         if self.adat is None:
-            self.adat = socket.create_connection(("127.0.0.1", self.A_PORT + 1))
+            self.adat = socket.create_connection(("127.0.0.1", self.A_PORT + 1), timeout=10)
         if self.bdat is None:
-            self.bdat = socket.create_connection(("127.0.0.1", self.B_PORT + 1))
+            self.bdat = socket.create_connection(("127.0.0.1", self.B_PORT + 1), timeout=10)
         return self.bdat, self.adat   # caller (B) data, answerer (A) data
 
     def scan_telemetry(self, station, line):

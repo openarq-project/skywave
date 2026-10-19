@@ -168,6 +168,8 @@ class ModemAdapter(abc.ABC):
         # includes adapter-side sleeps/MYCALL/LISTEN/settle that differ per adapter;
         # a session's total_s uses this instead (winlink-session DESIGN.md §3).
         self._t_connect_cmd = None
+        self._n_connect_cmds = 0
+        self._session_t0 = self._session_t_end = None    # set by session.run_session
         self._connected_at = {}      # station -> bench_time of its first CONNECTED line
 
     def _connect_window_from_env(self):
@@ -266,13 +268,56 @@ class ModemAdapter(abc.ABC):
         """Adapters call this for every control command they send (their _snd). Only
         the first CONNECT is kept: the user-visible connect starts there, retries
         included."""
-        if self._t_connect_cmd is None and cmd.startswith("CONNECT "):
-            self._t_connect_cmd = self.bench_time()
+        if cmd.startswith("CONNECT "):
+            self._n_connect_cmds += 1
+            if self._t_connect_cmd is None:
+                self._t_connect_cmd = self.bench_time()
 
     # Winlink-session role map: (caller station, answerer station). The CALLER is the
     # station that sends CONNECT. The contract's A/B letters do not fix it (armstrong's
     # A calls; vara/mercury's B calls), so each adapter states it.
     session_roles = ("B", "A")
+
+    def _session_timing(self):
+        """The session's headline clock, all on bench_time() (review H1):
+        total_s = first CONNECT command -> last turn delivered, in ABSOLUTE bench
+        time, so nothing is double-counted whichever station reports CONNECTED
+        first (VARA's answerer does, by ~0.65 s) and no harness step before the
+        first CONNECT (MYCALL/LISTEN/sleeps, which differ per adapter) is in it.
+        connect_modem_s = first CONNECT -> the CALLER's CONNECTED (what Pat sees).
+        Values that are not plausible durations (a wall-clock fallback mixed with
+        virtual time) are reported as None, never as numbers."""
+        def dur(a, b):
+            if a is None or b is None:
+                return None
+            d = b - a
+            return round(d, 3) if 0 <= d < 1e5 else None
+        tc = self._t_connect_cmd
+        tk = self._connected_at.get(self.session_roles[0])
+        return {"connect_modem_s": dur(tc, tk),
+                "total_s": dur(tc, self._session_t_end),
+                "session_s": dur(self._session_t0, self._session_t_end),
+                "connected_to_start_s": (round(self._session_t0 - tk, 3)
+                                         if tk is not None and self._session_t0 is not None
+                                         else None),
+                "connect_cmds": self._n_connect_cmds}
+
+    def _session_kill_budget_ok(self):
+        """Fail closed when the runner's hard kill (SKYW_KILL_AT) cannot hold the
+        whole session cell: ready + connect budget + session budget + teardown.
+        A row killed mid-session has no RESULT and silently scores 'timeout',
+        and the shortfall differs per modem (review H2: VARA's 80 s pad)."""
+        kill_at = self.cfg.env.get("SKYW_KILL_AT", "").strip()
+        if not kill_at:
+            return True
+        need = (self.ready_timeout_s + self.connect_timeout_s + float(self.cfg.timeout_s)
+                + float(getattr(self, "session_teardown_s", 30.0)))
+        have = float(kill_at) - time.time()
+        if have < need:
+            print(f"SESSION_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
+                  f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
+            return False
+        return True
 
     def session_endpoints(self):
         """Winlink-session hook: return (caller_data_sock, answerer_data_sock), both
@@ -355,6 +400,8 @@ class ModemAdapter(abc.ABC):
             signal.signal(signal.SIGTERM, _on_term)
         except ValueError:           # not the main thread (embedded use): leave as is
             pass
+        if cfg.session and not self._session_kill_budget_ok():
+            return 3
         for pat in self.preclean_patterns():
             sp.run(["pkill", "-9", "-f", pat], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         try:
@@ -415,11 +462,7 @@ class ModemAdapter(abc.ABC):
             print(res.result_line(), flush=True)
             print("RESULT_JSON " + json.dumps(res.as_dict()), flush=True)
             if cfg.session:
-                tc, tk = self._t_connect_cmd, self._connected_at.get(self.session_roles[0])
-                print("SESSION_TIMING " + json.dumps({
-                    "connect_modem_s": round(tk - tc, 3) if tc is not None and tk is not None else None,
-                    "connected_to_start_s": round(b0 - tk, 3) if tk is not None else None,
-                    "session_s": round(dt, 3)}), flush=True)
+                print("SESSION_TIMING " + json.dumps(self._session_timing()), flush=True)
             return 0 if (got >= total and intact) else 2
         finally:
             self._in_teardown = True

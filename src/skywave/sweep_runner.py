@@ -784,6 +784,11 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     stall_cfg = stall_config()      # validated once per cell; 0.0 = off
     stall_fired = False
     attempts = 2  # one extra try, consumed ONLY on a connect-type failure (Mercury HD race)
+    if cell.get("session"):
+        # A session's connect failure is part of the user's experience (11 of 25
+        # real VARA connects ended in an error): never re-run it fresh and score
+        # the second try as the cell (W-SESSION review M1).
+        attempts = 1
     for att in range(attempts):
         t0 = time.time()
         # The hard kill's wall instant, so an adapter can bound its own teardown
@@ -810,7 +815,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
             # Truncating no-progress early-out (GEN2 §3): watch the tick stream
             # live; a trip reclaims time that was producing nothing. It NEVER
             # extends anything -- the hard `timeout` above is untouched.
-            watch = StallWatch(stall_cfg) if stall_cfg > 0 else None
+            # No stall early-out on a session cell: think times, idle polls and a
+            # slow-but-live turn deliver no bytes for minutes (W-SESSION review H3).
+            watch = (StallWatch(stall_cfg)
+                     if stall_cfg > 0 and not cell.get("session") else None)
             stall_fired = False
             chunks = []
             for raw_line in p.stdout:

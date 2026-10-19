@@ -131,3 +131,26 @@ Nothing else changes: the channel, transports, A/B drivers, and scoring are all 
 - `skywave/sweep_runner.py` — the campaign loop (input env, `RES_*` parsers, classification).
 - `skywave/bench_pipes.py` — `launch_channel_sim()` + `fwd_ptt()` (the channel/PTT seam).
 - `skywave/adapters/mercury.py` — a real external-modem adapter (Mercury over a TCP TNC).
+
+## 7. Winlink-session cells (optional hook)
+
+A spec cell with `"session": "<preset>"` (presets in `skywave/session.py`) replays a
+saved Winlink session's B2F turns over ONE link instead of the one-way transfer:
+the answerer sends the first turn (the CMS banner), turns strictly alternate, and
+each turn waits for its writer's own `CONNECTED` line. To support it an adapter:
+
+- implements `session_endpoints()` → `(caller_data_sock, answerer_data_sock)`, both
+  open after `link_connect()` (the engine makes them non-blocking and pumps every
+  control socket in `self.nm`, with partial lines in `self.buf`);
+- sets `session_roles = (caller_station, answerer_station)`: the CALLER is the
+  station that sends `CONNECT` (default `("B", "A")`; armstrong's A calls);
+- calls `self.note_cmd(station, cmd)` for every control command it sends, so the
+  session clock starts at the first `CONNECT`.
+
+The base then emits `SESSION_JSON` (per-turn timing, stalled turn, abort reason,
+in-session `DISCONNECTED` lines) and `SESSION_TIMING` (`total_s` = first CONNECT →
+last turn delivered, on `bench_time()`; `connect_modem_s`; `session_s`). A session
+cell fails closed (exit 3, `SESSION_KILL_BUDGET_SHORT`) when the runner's hard kill
+cannot hold ready + connect + session budget + teardown; raise
+`SKYW_KILL_PAD_EXTRA`. sweep_runner runs session cells with no stall early-out
+and no connect retry. Design: openarq bakeoff `winlink-session-2026-10/DESIGN.md`.

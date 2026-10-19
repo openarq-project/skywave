@@ -322,7 +322,10 @@ class ArmstrongAdapter(ModemAdapter):
                     # let the rate controller settle before data, but keep pumping so PTT
                     # and telemetry keep flowing (a hard sleep squelches the first burst).
                     # settle_s is short in virt_time so it can't race past keepalive-loss.
-                    self._pump(time.time() + self.settle_s)
+                    # A Winlink session skips the settle: the CMS banner goes out
+                    # as soon as the answerer is up (the engine gates each turn on
+                    # its writer's own CONNECTED), and VARA/Mercury have no settle.
+                    self._pump(time.time() + (0.0 if self.cfg.session else self.settle_s))
                     self._data_hold()
                     if self.direction == "ba":
                         self.adat = socket.create_connection(("127.0.0.1", self.B_PORT + 1))     # B (answerer) sender
@@ -368,6 +371,14 @@ class ArmstrongAdapter(ModemAdapter):
                         ln, self.buf[s] = self.buf[s].split(b"\r", 1)
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
+
+    session_roles = ("A", "B")        # A (W1CAL) sends CONNECT
+
+    def session_endpoints(self):
+        if self.direction != "ab":
+            raise RuntimeError("SKYW_SESSION needs SKYW_DIRECTION=ab (the session "
+                               "script fixes who sends each turn)")
+        return self.adat, self.bdat   # caller (A) data, answerer (B) data
 
     def scan_telemetry(self, station, line):
         # armstrong's wire format is `BITRATE {tx} {rx}` -- two bare integers
@@ -540,6 +551,7 @@ class ArmstrongAdapter(ModemAdapter):
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

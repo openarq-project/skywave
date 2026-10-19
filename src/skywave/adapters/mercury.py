@@ -173,6 +173,9 @@ class MercuryAdapter(ModemAdapter):
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
 
+    def session_endpoints(self):
+        return self.bdat, self.adat   # caller (B) data, answerer (A) data
+
     def scan_telemetry(self, station, line):
         m = re.search(r"BITRATE \(\d+\) (\d+) BPS", line)
         if m:
@@ -195,6 +198,7 @@ class MercuryAdapter(ModemAdapter):
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

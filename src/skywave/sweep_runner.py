@@ -22,6 +22,10 @@ first-class field, so `env` is its only route), a SIM_TR_UNKEY_MS override, ...;
 non-SIM_ keys are rejected at load so a spec can't override runner-owned SEED/TXGAIN),
 and "label" (short name folded into the log/npstats basename so cells differing only by
 "env" don't clobber each other's artifacts).
+"session" (a skywave/session.py preset name) makes the cell a Winlink-session run: the
+adapter replays the preset's B2F turns over one link (exported as SKYW_SESSION) and the
+row's payload is the preset's byte total; label the cell, since the preset is not in
+the basename.
 
 Whichever route a fade arrives by, the row records the one channel_sim ACTUALLY applied
 (fade_resolved): the `watterson` column names it and fade_delay_ms/fade_doppler_hz carry
@@ -709,6 +713,12 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         env["SIM_ATTEN_SCHEDULE"] = str(cell["atten_schedule"])
     seed = cell_seed(cell, rep)
     env["SEED"] = str(seed)
+    # Winlink-session cell (skywave/session.py): the preset fixes every byte, so the
+    # row's payload is the preset's total, not the cell's `payload` field.
+    if cell.get("session"):
+        from skywave import session as wsession
+        env["SKYW_SESSION"] = str(cell["session"])
+        payload = len(wsession.payload(cell["session"], seed))
     # Signal-time budget parity: bound the run at the cell timeout in VIRTUAL seconds.
     # Only the lockstep sock loop reads SIM_MAX_VIRTUAL_S, so this is inert on the
     # real-time rig -- but on a virtual-clock transport the WALL timeout alone buys
@@ -1022,6 +1032,11 @@ def main():
                 except (TypeError, ValueError):
                     raise SystemExit(f"sweep_runner: cell {idx} in {spec}: {k} must be "
                                      f"a number (got {c[k]!r})")
+        if c.get("session"):
+            from skywave import session as wsession
+            if c["session"] not in wsession.PRESETS:
+                raise SystemExit(f"sweep_runner: cell {idx} in {spec}: unknown session "
+                                 f"preset {c['session']!r} (known: {sorted(wsession.PRESETS)})")
         bad = [k for k in c.get("env", {}) if not k.startswith("SIM_")]
         if bad:
             raise SystemExit(f"sweep_runner: cell {idx} in {spec}: env keys must start "

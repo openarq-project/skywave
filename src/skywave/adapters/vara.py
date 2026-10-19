@@ -265,6 +265,14 @@ class VaraAdapter(ModemAdapter):
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
 
+    def session_endpoints(self):
+        # transfer() opens the data ports; a session cell skips transfer().
+        if self.adat is None:
+            self.adat = socket.create_connection(("127.0.0.1", self.A_PORT + 1))
+        if self.bdat is None:
+            self.bdat = socket.create_connection(("127.0.0.1", self.B_PORT + 1))
+        return self.bdat, self.adat   # caller (B) data, answerer (A) data
+
     def scan_telemetry(self, station, line):
         m = re.search(r"BITRATE \(\d+\)\s+(\d+) bps", line)
         if m:
@@ -295,6 +303,7 @@ class VaraAdapter(ModemAdapter):
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

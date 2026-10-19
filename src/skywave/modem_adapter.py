@@ -66,6 +66,10 @@ class AdapterConfig:
     # 0 = off (the pre-2026-07-29 behaviour: a transfer is silent between its "sent"
     # line and its RESULT line). See ModemAdapter.progress for why this exists.
     progress_s: float = 0.0
+    # Winlink-session preset (skywave/session.py). "" = the classic one-way transfer;
+    # set, the preset fixes the bytes (argv payload ignored) and the session engine
+    # replaces transfer() through the adapter's session_endpoints() hook.
+    session: str = ""
     env: dict = field(default_factory=dict)   # full env, for passthrough to channel_sim
 
     @classmethod
@@ -86,6 +90,7 @@ class AdapterConfig:
             ptt=g("SIM_PTT", "0") == "1",
             watterson=g("SIM_WATTERSON", "off"),
             progress_s=float(g("SKYW_PROGRESS_S", "0") or "0"),
+            session=g("SKYW_SESSION", ""),
             env=e,
         )
 
@@ -157,6 +162,13 @@ class ModemAdapter(abc.ABC):
         self.snrs = []               # telemetry: observed SN samples (sn_med = median)
         self._prog_t0 = None         # transfer-start mark; None = progress() is a no-op
         self._prog_next = float("inf")
+        # Modem-attributable connect timing on bench_time(): the FIRST "CONNECT ..."
+        # command an adapter sends (note_cmd) and the first "CONNECTED" control line
+        # (on_line). connect_s (base) is the whole link_connect() wall window, which
+        # includes adapter-side sleeps/MYCALL/LISTEN/settle that differ per adapter;
+        # a session's total_s uses this instead (winlink-session DESIGN.md §3).
+        self._t_connect_cmd = None
+        self._connected_at = {}      # station -> bench_time of its first CONNECTED line
 
     def _connect_window_from_env(self):
         """SKYW_<NAME>_ATTEMPT_S / SKYW_<NAME>_ATTEMPTS: the per-attempt CONNECT window
@@ -247,6 +259,27 @@ class ModemAdapter(abc.ABC):
         and scan telemetry. Adapters call this for every line they read."""
         bench_pipes.fwd_ptt(self._sim, station, line)
         self.scan_telemetry(station, line)
+        if station not in self._connected_at and line.startswith("CONNECTED"):
+            self._connected_at[station] = self.bench_time()
+
+    def note_cmd(self, station: str, cmd: str):
+        """Adapters call this for every control command they send (their _snd). Only
+        the first CONNECT is kept: the user-visible connect starts there, retries
+        included."""
+        if self._t_connect_cmd is None and cmd.startswith("CONNECT "):
+            self._t_connect_cmd = self.bench_time()
+
+    # Winlink-session role map: (caller station, answerer station). The CALLER is the
+    # station that sends CONNECT. The contract's A/B letters do not fix it (armstrong's
+    # A calls; vara/mercury's B calls), so each adapter states it.
+    session_roles = ("B", "A")
+
+    def session_endpoints(self):
+        """Winlink-session hook: return (caller_data_sock, answerer_data_sock), both
+        connected, AFTER link_connect(). The engine sets them non-blocking and also
+        pumps every control socket in self.nm (self.buf holds their partial lines).
+        An adapter that does not implement it cannot run a SKYW_SESSION cell."""
+        raise NotImplementedError(f"{self.name}: no session_endpoints() hook")
 
     def make_payload(self) -> bytes:
         """Incompressible, seed-deterministic payload (so paired-seed A/B sees identical
@@ -337,7 +370,12 @@ class ModemAdapter(abc.ABC):
                 self.fail_connect(f"no CONNECT sigma={cfg.sigma}")
                 return 1
             connect_s = round(time.time() - tc0, 1)
-            payload = self.make_payload()
+            if cfg.session:
+                from skywave import session as wsession
+                payload = wsession.payload(cfg.session, cfg.seed)
+            else:
+                payload = self.make_payload()
+            total = len(payload)
             t0 = time.time()
             b0 = self.bench_time()
             # Arm the progress clock so the first in-loop call anchors the curve at
@@ -355,7 +393,10 @@ class ModemAdapter(abc.ABC):
                 # anchors the same instant for a real-time rig. Emitted only when
                 # ticks are on, so a run without them is byte-identical to before.
                 print(f"XFER_START bench={b0:.3f} wall={t0:.3f}", flush=True)
-            recv = bytes(self.transfer(payload, t0 + cfg.timeout_s))
+            if cfg.session:
+                recv = bytes(wsession.run_session(self, cfg.session, t0 + cfg.timeout_s))
+            else:
+                recv = bytes(self.transfer(payload, t0 + cfg.timeout_s))
             dt = self.bench_time() - b0
             # Terminal tick: pin the curve's final point at the true end of the
             # transfer so the scorer never extrapolates between the last cadence
@@ -366,14 +407,20 @@ class ModemAdapter(abc.ABC):
             self._prog_t0 = None
             wall_dt = time.time() - t0
             got = len(recv)
-            intact = recv[:cfg.payload_bytes] == payload
+            intact = recv[:total] == payload
             goodput = got / dt if dt > 0 else 0.0
-            res = AdapterResult(got, cfg.payload_bytes, dt, intact, goodput,
+            res = AdapterResult(got, total, dt, intact, goodput,
                                 self.peak_bitrate(), self.sn_med(), connect_s,
                                 round(wall_dt, 1))
             print(res.result_line(), flush=True)
             print("RESULT_JSON " + json.dumps(res.as_dict()), flush=True)
-            return 0 if (got >= cfg.payload_bytes and intact) else 2
+            if cfg.session:
+                tc, tk = self._t_connect_cmd, self._connected_at.get(self.session_roles[0])
+                print("SESSION_TIMING " + json.dumps({
+                    "connect_modem_s": round(tk - tc, 3) if tc is not None and tk is not None else None,
+                    "connected_to_start_s": round(b0 - tk, 3) if tk is not None else None,
+                    "session_s": round(dt, 3)}), flush=True)
+            return 0 if (got >= total and intact) else 2
         finally:
             self._in_teardown = True
             self.teardown_stations()

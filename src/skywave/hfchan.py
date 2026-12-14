@@ -275,11 +275,24 @@ def main(argv=None):
     # (set_defaults changes the default, a passed flag wins). Harness-only profile fields
     # (link/tr/alc/reverse) have no hfchan knob and are ignored.
     prelim, _ = p.parse_known_args(argv)
+    from_profile = {}
     if prelim.profile:
         from skywave import channel_profile
-        p.set_defaults(**channel_profile.to_hfchan_defaults(
-            channel_profile.load_profile(prelim.profile)))
+        from_profile = channel_profile.to_hfchan_defaults(
+            channel_profile.load_profile(prelim.profile))
+        p.set_defaults(**from_profile)
     a = p.parse_args(argv)
+    # set_defaults bypasses argparse's `choices`, so a profile's chain is checked here
+    if a.tx_chain not in ("legacy", "rig"):
+        sys.exit(f"hfchan: unknown transmit chain '{a.tx_chain}' (profile [tx] chain "
+                 "or --tx-chain: use legacy or rig)")
+    # A rig profile run with --tx-chain legacy: its alc belongs to the chain that
+    # was overridden, so it goes with it (an --alc typed on the command line is
+    # still refused below).
+    given = sys.argv[1:] if argv is None else [str(v) for v in argv]
+    if (a.tx_chain != "rig" and "alc" in from_profile
+            and not any(v == "--alc" or v.startswith("--alc=") for v in given)):
+        a.alc = None
     Fs = a.Fs
     rng = np.random.default_rng(a.seed)
 
@@ -460,13 +473,14 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat):
             ms, rearm = (10.0 if ms is None else ms), None
         alc_stage = AlcOvershoot(Fs, db, ms, nch=1,
                                  rearm_s=rearm if rearm else ALC_RAW_REARM_S)
-    if pa_p is not None and a.clip < 32767.0:
+    if pa_p is not None and a.clip != 32767.0:
         sys.exit("hfchan: under --tx-chain rig give --pa-rapp (Rapp) OR --clip (hard "
                  "limit) for the PA, not both")
-    if pa_p is not None:
-        vsat, p = pa_vsat, pa_p
-    else:
-        vsat, p = min(a.clip, 32767.0), 0.0
+    vsat, p = (pa_vsat, pa_p) if pa_p is not None else (a.clip, 0.0)
+    if not 0.0 < vsat <= 32767.0:
+        sys.exit(f"hfchan: under --tx-chain rig the PA ceiling (--clip, or the VSAT "
+                 f"of --pa-rapp) must be in (0, 32767] (got {vsat:g}): the output "
+                 "is int16 and full scale is the PEP reference")
     return tx_ssb, alc_stage, EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold")
 
 

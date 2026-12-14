@@ -273,7 +273,9 @@ class EnvelopePA:
     Counters (cumulative): `nover` = samples whose input envelope exceeded VSAT.
     Per block: `blk_env_peak` = peak of the PA's output RF envelope |z| g, the
     PEP of that block. It is bounded by VSAT by construction; the peak of the
-    real audio samples is only ever a lower bound on it.
+    real audio samples is only ever a lower bound on it. `blk_in_peak` = peak of
+    the INPUT envelope |z|, the drive: unlike the output it scales linearly with
+    the gain ahead of the PA, which is what a drive calibration needs.
     """
 
     def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None):
@@ -295,6 +297,7 @@ class EnvelopePA:
         self.gdelay = self.gdelay1 + self.gdelay2
         self.nover = 0
         self.blk_env_peak = 0.0
+        self.blk_in_peak = 0.0
 
     @property
     def delay_ms(self):
@@ -325,6 +328,7 @@ class EnvelopePA:
         else:
             g = np.where(over, self.vsat / np.maximum(mag, 1e-9), 1.0)
         self.blk_env_peak = float((mag * g).max()) if n else 0.0
+        self.blk_in_peak = float(mag.max()) if n else 0.0
         if not self.sideband:
             return re * g
         c = 1.0 - g                              # compression: exactly 0 where linear

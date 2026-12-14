@@ -81,6 +81,8 @@ def test_half_a_custom_rig_band_refuses_to_start(capsys):
 
 def test_off_empty_and_custom_bands_still_build():
     for env, want in (({"SIM_RIG_BPF": "off"}, None), ({"SIM_RIG_BPF": ""}, None),
+                      ({"SIM_RIG_BPF": "0"}, None), ({"SIM_RIG_BPF": "none"}, None),
+                      ({"SIM_RIG_BPF": "False"}, None),
                       ({"SIM_RIG_BPF": "NARROW"}, (300.0, 2400.0)),
                       ({"SIM_RIG_BPF": "off", "SIM_RIG_LO": "200", "SIM_RIG_HI": "2800"},
                        (200.0, 2800.0))):

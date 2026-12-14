@@ -143,9 +143,9 @@ def to_sim_env(prof):
         # SIM_RX_AGC carries the mode itself (1 | data | voice). Until 2026-12-14
         # this wrote SIM_RX_AGC=1 plus a SIM_RX_AGC_MODE that channel_sim never
         # read, so `agc = "data"` or "voice" silently ran the 2/100 ms follower.
-        # `agc = true` keeps meaning that follower.
-        env["SIM_RX_AGC"] = ("1" if rx["agc"] is True
-                             else str(rx["agc"]).strip().lower())
+        # A plain "on" (true / "on" / "yes" / "1") keeps meaning that follower.
+        mode = str(rx["agc"]).strip().lower()
+        env["SIM_RX_AGC"] = "1" if mode in ("true", "on", "yes", "1") else mode
     return env
 
 

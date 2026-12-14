@@ -153,5 +153,6 @@ def test_profile_agc_reaches_the_preset_channel_sim_runs(tmp_path):
     assert (cs.RX_AGC_ATTACK_MS, cs.RX_AGC_RELEASE_MS) == (30.0, 1000.0)
     agc = cs.build_channel_effects().fx_ab.agc
     assert agc.cr == pytest.approx(math.exp(-agc.sub / (cs.FS * 1.0)))
-    assert cp.to_sim_env(cp.load_profile(_write(tmp_path, "[rx]\nagc = true\n"))) == \
-        {"SIM_RX_AGC": "1"}
+    for spelled in ("true", '"on"', '"Yes"', '"1"', "1"):
+        prof = cp.load_profile(_write(tmp_path, f"[rx]\nagc = {spelled}\n"))
+        assert cp.to_sim_env(prof) == {"SIM_RX_AGC": "1"}, spelled

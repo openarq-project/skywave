@@ -974,6 +974,8 @@ class Link:
         # SockLink, the in-process Channel, tests) gets the chain the knob names.
         self.pa = make_envelope_pa() if TX_CHAIN == "rig" else None
         self.txdump_clipped = 0       # rig: dump samples clipped to int16 (see _tx_shape_rig)
+        self.pa_in_peak = 0.0         # rig: RF envelope peak at the PA INPUT (the drive)
+        self.pa_in_robust_peak = 0.0  # ... excluding the cold-start blocks, like robust_peak
         # preallocated, reused every block (no per-block allocation in the hot loop)
         self.inbuf = bytearray(NBYTES)
         self.inmv = memoryview(self.inbuf)
@@ -1124,6 +1126,13 @@ class Link:
         for c in range(NCH):
             w[c::NCH] = m
         self.nclip = self.pa.nover * NCH              # envelope samples over VSAT, per cable sample
+        # The drive: the envelope peak going INTO the PA. The output peak below is
+        # capped at VSAT, so it cannot tell a calibration how far over the modem is.
+        if self.pa.blk_in_peak > self.pa_in_peak:
+            self.pa_in_peak = self.pa.blk_in_peak
+        if (self._accum_blocks >= STATS_SKIP_BLOCKS
+                and self.pa.blk_in_peak > self.pa_in_robust_peak):
+            self.pa_in_robust_peak = self.pa.blk_in_peak
         self._accum(w, self.pa.blk_env_peak)
         if self.txdump is not None:
             # int16 file: clip the COPY (a bare cast would wrap) and count it, so a
@@ -1534,6 +1543,12 @@ class Link:
             stats["pa"] = self.pa.describe()
             stats["pa_delay_ms"] = self.pa.delay_ms
             stats["peak_ref"] = "rf_envelope"
+            # The PA INPUT envelope peak (the drive). --calibrate-pep scales THIS
+            # to its target: robust_peak above is the PA output, capped at VSAT.
+            stats["pa_in_peak"] = int(self.pa_in_peak)
+            stats["pa_in_robust_peak"] = int(self.pa_in_robust_peak
+                                             if self.pa_in_robust_peak > 0
+                                             else self.pa_in_peak)
             if self.txdump is not None:
                 stats["txdump_clipped"] = int(self.txdump_clipped)
         if self.sigma_onset_blocks is not None:
@@ -1917,6 +1932,15 @@ def build_channel_effects():
               "radio filters (App E E.4.3) — unset one of them",
               file=sys.stderr, flush=True)
         return 2
+    if TX_CHAIN == "rig" and not 0.0 < PA_VSAT <= 32767.0:
+        # Full scale is the PEP reference everything downstream is budgeted
+        # against (RX pad, QRM rail room); a PA ceiling above it would let the
+        # transmitted envelope past that reference with nothing to announce it.
+        print(f"channel_sim: SIM_TX_CHAIN=rig needs 0 < SIM_PA_VSAT <= 32767 "
+              f"(got {PA_VSAT:g}): the PA ceiling is the RF envelope limit, and "
+              "full scale is the PEP reference — for headroom, lower the drive",
+              file=sys.stderr, flush=True)
+        return 2
     if TX_CHAIN == "rig" and FM_PORT != "off":
         print("channel_sim: SIM_TX_CHAIN=rig is the SSB transmitter chain; "
               "SIM_FM_PORT owns the TX filter slot and has its own limiter — "
@@ -2032,7 +2056,7 @@ def build_channel_effects():
         print("channel_sim: SIM_RIG_LO and SIM_RIG_HI set a custom rig passband "
               "together — set both, or neither", file=sys.stderr, flush=True)
         return 2
-    if rig_band is None and RIG_BPF != "off":
+    if rig_band is None and RIG_BPF not in ("off", "0", "none", "false"):
         print(f"channel_sim: unknown SIM_RIG_BPF='{RIG_BPF}' "
               f"(use off|{'|'.join(RIG_BPF_PRESETS)}, or SIM_RIG_LO + SIM_RIG_HI)",
               file=sys.stderr, flush=True)
@@ -2149,7 +2173,8 @@ def build_channel_effects():
         rig_desc += f" tx_chain=rig({_order}) pa={_pa.describe()}"
         # A PTT edge is not delayed but the signal is (the PA's Hilbert delay, plus
         # the filter's): the hang tail is what delivers a burst's last samples.
-        if HALF_DUPLEX and HANG_BLOCKS * BLOCK_MS < 2.0 * _pa.delay_ms:
+        # (VOX keys on the delayed signal itself, so it needs no such margin.)
+        if HALF_DUPLEX and SIM_PTT and HANG_BLOCKS * BLOCK_MS < 2.0 * _pa.delay_ms:
             print(f"channel_sim: WARNING SIM_HANG_MS={HANG_MS:g} "
                   f"(= {HANG_BLOCKS} block(s), {HANG_BLOCKS * BLOCK_MS:.1f} ms) is "
                   f"under twice the SIM_TX_CHAIN=rig PA delay ({_pa.delay_ms:.1f} "

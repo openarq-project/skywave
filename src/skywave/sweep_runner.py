@@ -225,15 +225,29 @@ def snr3k_measured(act_rms, sigma):
 def resolved_tx_chain(env=None):
     """The transmit chain channel_sim will run for `env` (default: the process
     environment): SIM_TX_CHAIN, else a SIM_PROFILE's `[tx] chain`, else legacy.
-    Mirrors channel_sim's own resolution (explicit env beats the profile)."""
+    Mirrors channel_sim's own resolution:
+      * the profile is applied with setdefault, so a SIM_TX_CHAIN that is PRESENT
+        wins even when it is empty (empty = legacy), and only an absent one lets
+        the profile speak;
+      * the sim runs with cwd=BENCH_ROOT, so a relative SIM_PROFILE path is looked
+        up there, not in the runner's own cwd.
+    A profile that cannot be read resolves to legacy rather than raising: the sim
+    will refuse it itself, and this lookup must not change what an existing
+    legacy campaign does at start-up."""
     env = os.environ if env is None else env
-    chain = env.get("SIM_TX_CHAIN", "").strip().lower()
+    if "SIM_TX_CHAIN" in env:
+        return env["SIM_TX_CHAIN"].strip().lower() or "legacy"
     prof = env.get("SIM_PROFILE", "").strip()
-    if not chain and prof:
-        from skywave import channel_profile
-        chain = channel_profile.to_sim_env(
-            channel_profile.load_profile(prof)).get("SIM_TX_CHAIN", "").strip().lower()
-    return chain or "legacy"
+    if not prof:
+        return "legacy"
+    from skywave import channel_profile
+    at_root = prof if os.path.isabs(prof) else os.path.join(BENCH_ROOT, prof)
+    try:
+        loaded = channel_profile.load_profile(at_root if os.path.exists(at_root) else prof)
+    except (OSError, ValueError, SystemExit):
+        return "legacy"
+    return (channel_profile.to_sim_env(loaded).get("SIM_TX_CHAIN", "").strip().lower()
+            or "legacy")
 
 
 def txgain_path(modem, env=None):
@@ -279,13 +293,29 @@ def require_txgain_or_die(modem, env=None):
     on, silently breaking the equal-drive cross-modem comparison. Now it stops.
     Escapes (all explicit): TXGAIN in env (caller set the drive), EQUAL_GAIN=1
     (deliberate matched-1.0), or SKYW_ALLOW_UNCALIBRATED=1 (a deliberate
-    connectivity smoke where drive level does not matter)."""
+    connectivity smoke where drive level does not matter).
+
+    A pinned TXGAIN under a non-legacy chain needs one more word from the caller:
+    SKYW_TXGAIN_CHAIN=<chain>, saying which chain that number was calibrated for.
+    Launchers exist that read results/<modem>_txgain.txt themselves and export it
+    (campaign_pep does); run one of those with SIM_TX_CHAIN=rig and every row
+    would carry the legacy gain under a tx_chain=rig label."""
+    chain = resolved_tx_chain(env)
+    if "TXGAIN" in os.environ and chain != "legacy":
+        said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
+        if said != chain:
+            raise SystemExit(
+                f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is pinned by the caller "
+                f"and the transmit chain is SIM_TX_CHAIN={chain}. A gain calibrated "
+                f"for the legacy chain is not valid here. If this TXGAIN was chosen "
+                f"for {chain} (from results/{modem}_txgain.{chain}.txt, or a "
+                f"deliberate drive), set SKYW_TXGAIN_CHAIN={chain}; otherwise unset "
+                f"TXGAIN and let the runner read the {chain} calibration.")
     if ("TXGAIN" in os.environ or os.environ.get("EQUAL_GAIN", "0").strip() == "1"):
         return
     path = txgain_path(modem, env)
     if os.path.exists(path):
         return
-    chain = resolved_tx_chain(env)
     msg = (f"no {path} and TXGAIN unset -- would run {modem} UNCALIBRATED at "
            f"TXGAIN=1.0, silently breaking the equal-drive comparison. Fix: set "
            f"BENCH_ROOT to the campaign root (or run from it) so "
@@ -333,6 +363,7 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     peak = 0.0
     papr = 0.0
     peak_from = ""
+    ran = set()                 # the chain(s) the sim REPORTS having run
     for i, cond in enumerate(conds):
         sigma = cond.get("sigma", 0)
         watt = cond.get("watterson", "off")
@@ -355,7 +386,8 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
                 d = json.load(open(stats + sfx))
             except (OSError, ValueError):
                 continue
-            rp = float(d.get("robust_peak", d.get("peak", 0)) or 0)
+            ran.add(tx_chain_col(d))
+            rp = calib_peak(d)
             print(f"  [{label}] {sfx}: robust_peak={rp:.0f} "
                   f"({20 * math.log10(max(rp, 1) / 32767):+.1f} dBFS)  "
                   f"papr={d.get('papr_robust_db', 0):.1f} dB", flush=True)
@@ -368,8 +400,15 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
               f"(check {LOGDIR})", flush=True)
         return 1
     gain = (10.0 ** (target_dbfs / 20.0)) * 32767.0 / peak
-    # One file per transmit chain (txgain_path): the runs above inherited this
-    # process's SIM_TX_CHAIN / SIM_PROFILE, so that is the chain they measured.
+    # One file per transmit chain (txgain_path). The file is named from this
+    # process's environment; the runs say which chain they actually used. If the
+    # two disagree (an adapter's extra_env, a profile resolved differently) the
+    # measurement would be filed under the wrong chain, so stop instead.
+    want = resolved_tx_chain()
+    if ran - {want}:
+        print(f"FAIL: calibrating for tx_chain={want} but the sim reports "
+              f"{sorted(ran)} -- not writing a gain for the wrong chain", flush=True)
+        return 1
     out = txgain_path(modem)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w") as f:
@@ -377,8 +416,9 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     src = f" from [{peak_from}]" if len(conds) > 1 else ""
     print(f"\n{modem}: max robust_peak={peak:.0f} "
           f"({20 * math.log10(max(peak, 1) / 32767):+.1f} dBFS){src}, "
-          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS, "
-          f"tx_chain={resolved_tx_chain()})", flush=True)
+          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS"
+          + ("" if want == "legacy" else f", tx_chain={want}, peak at the PA input")
+          + ")", flush=True)
     print(f"wrote {out}", flush=True)
     return 0
 
@@ -693,6 +733,56 @@ def peak_cols(stats):
             "papr_db": round(float(papr), 2) if str(papr) != "" else ""}
 
 
+def calib_peak(stats):
+    """The peak --calibrate-pep scales to the target, from one direction's stats.
+
+    Legacy: robust_peak (falling back to peak), as always. SIM_TX_CHAIN=rig: the
+    RF envelope peak at the PA INPUT (pa_in_robust_peak). The PA output peak
+    (robust_peak) cannot be used there: it is capped at VSAT, so a modem whose
+    envelope already reaches VSAT at TXGAIN=1.0 would read as exactly full scale
+    however far over it is, and come out over-driven by the difference. The input
+    peak scales linearly with TXGAIN. With the default hard-limit PA and a target
+    below VSAT the calibrated OUTPUT peak is then exactly the target; with a Rapp
+    PA it is the target less the PA's compression at that level."""
+    if "pa_in_robust_peak" in stats:
+        return float(stats["pa_in_robust_peak"] or 0)
+    return float(stats.get("robust_peak", stats.get("peak", 0)) or 0)
+
+
+def cell_env(cell):
+    """The environment a cell's chain is resolved from: the process environment
+    with the cell's own `env` on top (as run_cell applies it)."""
+    env = dict(os.environ)
+    env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
+    return env
+
+
+def open_corpus(out, cols):
+    """Open the corpus CSV for append and return (file, DictWriter).
+
+    A new or empty file gets the current header. An existing file keeps ITS
+    header: a resumed campaign whose file predates a column would otherwise
+    append rows one field longer than the header and corrupt the file for every
+    reader. Columns the old header lacks are dropped for that file, with a
+    notice; start a new file to get them."""
+    new = not os.path.exists(out) or os.path.getsize(out) == 0
+    if not new:
+        with open(out, newline="") as f:
+            have = next(csv.reader(f), [])
+        if have and have != list(cols):
+            missing = [c for c in cols if c not in have]
+            print(f"sweep_runner: {out} was started with an older column set; "
+                  f"appending in ITS format (dropping {', '.join(missing) or 'nothing'}"
+                  ") so the file stays rectangular", flush=True)
+            fcsv = open(out, "a", newline="")
+            return fcsv, csv.DictWriter(fcsv, fieldnames=have, extrasaction="ignore")
+    fcsv = open(out, "a", newline="")
+    writer = csv.DictWriter(fcsv, fieldnames=cols)
+    if new:
+        writer.writeheader(); fcsv.flush()
+    return fcsv, writer
+
+
 def tx_chain_col(stats):
     """The transmit chain the row ACTUALLY ran, read back from the sim's own stats
     rather than from the env the runner believes it set: channel_sim writes
@@ -788,8 +878,11 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     watt = _fnsafe(watt)
     # equal-PEP drive unless the launcher pinned TXGAIN itself (campaign_pep
     # does) or EQUAL_GAIN=1 requests the historical baseline.
+    gain_chain = resolved_tx_chain(env)            # the chain the drive is chosen for
     if "TXGAIN" not in os.environ:
         env["TXGAIN"] = modem_txgain(modem, env)   # per chain: see txgain_path
+    elif gain_chain != "legacy":
+        require_txgain_or_die(modem, env)          # a pinned gain must name its chain
     # Optional cell label, folded into the log/npstats basename: two cells that differ
     # only by `env` (e.g. moderate s4000 with and without T/R jitter) would otherwise
     # write the SAME files and silently clobber each other's logs and stats.
@@ -958,6 +1051,12 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         progress_log = os.path.basename(
             write_progress_curve(os.path.join(LOGDIR, base + ".progress.csv"), curve))
     stats = read_np_stats(npstats)
+    if stats and tx_chain_col(stats) != gain_chain:
+        # e.g. an adapter's extra_env (applied last) changed the chain. The row's
+        # tx_chain column tells the truth; its gain was chosen for the other chain.
+        print(f"[{modem}] WARNING: drive was chosen for tx_chain={gain_chain} but "
+              f"the sim ran {tx_chain_col(stats)} -- this row is mis-driven",
+              flush=True)
     act_rms = round(float(stats.get("act_rms", 0.0)), 1)
     gain = env.get("TXGAIN", "1.0")
     snr = snr3k_measured(act_rms, sigma)
@@ -1085,6 +1184,11 @@ def main():
             raise SystemExit(f"sweep_runner: cell {idx} in {spec}: env keys must start "
                              f"with SIM_ (got {', '.join(bad)})")
         validate_rep_base(c, idx, spec)
+    # A cell may pick its own transmit chain through `env`, and each chain has its
+    # own calibration file. Check every distinct chain NOW: the per-cell check in
+    # modem_txgain is the backstop, not the place to find out at cell 40.
+    for chain_env in {resolved_tx_chain(cell_env(c)): cell_env(c) for c in cells}.values():
+        require_txgain_or_die(modem, chain_env)
     # Basename-collision fail-fast (owner review, FRINGE campaign, 2026-07-26): a cell
     # list where two (cell, rep) pairs agree on tag/sigma/watterson/payload/rep but
     # differ only by an unlabeled knob (atten_db was the case that surfaced this) write
@@ -1108,11 +1212,7 @@ def main():
     # (e.g. crossmodem_launch.sh's smoke gate does `: > "$SMOKE_CSV"`) leaves a
     # 0-byte file that os.path.exists() sees as "already there", so the header
     # never gets written and every downstream DictReader silently sees zero rows.
-    new = not os.path.exists(out) or os.path.getsize(out) == 0
-    fcsv = open(out, "a", newline="")
-    writer = csv.DictWriter(fcsv, fieldnames=cols)
-    if new:
-        writer.writeheader(); fcsv.flush()
+    fcsv, writer = open_corpus(out, cols)
     n = sum(len(rep_range(c)) for c in cells)
     # Drop the versioned schema + provenance sidecar next to the corpus. Idempotent,
     # so a resumed run refreshes it. External consumers read_manifest()/read_corpus() it.

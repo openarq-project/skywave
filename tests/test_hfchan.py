@@ -299,6 +299,9 @@ def test_rig_alc_overshoots_the_burst_head(tmp_path):
     (("--tx-ssbfilt", "300,2700"), "--tx-chain rig"),
     (("--tx-chain", "rig", "--pa-rapp", "2", "--clip", "9000"), "--pa-rapp"),
     (("--tx-chain", "rig", "--tx-ssbfilt", "2900,150"), "--tx-ssbfilt"),
+    (("--tx-chain", "rig", "--clip", "40000"), "(0, 32767]"),
+    (("--tx-chain", "rig", "--pa-rapp", "2,40000"), "(0, 32767]"),
+    (("--tx-chain", "rig", "--pa-rapp", "2,0"), "(0, 32767]"),
 ])
 def test_rig_flag_conflicts_exit(tmp_path, args, needle):
     inp = tmp_path / "in.raw"
@@ -322,3 +325,30 @@ def test_profile_selects_the_rig_chain(tmp_path):
     _tone(inp, secs=0.5)
     prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
     assert "tx_chain: rig" in _run(inp, tmp_path / "o.raw", "--profile", prof)
+
+
+def test_profile_chain_typo_is_refused(tmp_path):
+    """argparse's choices do not see a profile default; channel_sim refuses the same
+    profile, so hfchan must not quietly run legacy."""
+    prof = tmp_path / "typo.toml"
+    prof.write_text('[tx]\nchain = "rigg"\n')
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.2)
+    with pytest.raises(SystemExit) as e:
+        _run(inp, tmp_path / "o.raw", "--profile", prof)
+    assert "rigg" in str(e.value)
+
+
+def test_rig_profile_overridden_to_legacy_drops_its_alc(tmp_path):
+    """--tx-chain legacy over a rig profile with alc_db: the ALC goes with the chain
+    (it used to exit blaming an --alc the user never typed). A typed --alc under
+    legacy is still refused."""
+    prof = tmp_path / "rig.toml"
+    prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.5)
+    stats = _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy")
+    assert "tx_chain: rig" not in stats
+    with pytest.raises(SystemExit):
+        _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy",
+             "--alc", "3")

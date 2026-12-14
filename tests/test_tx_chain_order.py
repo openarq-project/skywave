@@ -332,9 +332,13 @@ def test_unknown_pa_sideband_refuses_to_load():
     ({"SIM_TX_CHAIN": "rig", "SIM_FM_PORT": "micspk", "SIM_RIG_BPF": "off"}, "SIM_FM_PORT"),
     ({"SIM_TX_CHAIN": "rig", "SIM_FM_PORT": "data9600"}, "SIM_FM_PORT"),
     ({"SIM_TX_CHAIN": "rig", "SIM_COMPLIANCE": "1"}, "SIM_COMPLIANCE"),
+    ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "0"}, "SIM_PA_VSAT"),
+    ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "-5"}, "SIM_PA_VSAT"),
+    ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "40000"}, "SIM_PA_VSAT"),
     ({"SIM_PA_SIDEBAND": "fold"}, "SIM_TX_CHAIN=rig"),
     ({"SIM_TX_CHAIN": "legacy", "SIM_PA_SIDEBAND": "ssb"}, "SIM_TX_CHAIN=rig"),
-], ids=["fm-micspk", "fm-data9600", "compliance", "sideband-unset", "sideband-legacy"])
+], ids=["fm-micspk", "fm-data9600", "compliance", "vsat-zero", "vsat-negative",
+        "vsat-over-full-scale", "sideband-unset", "sideband-legacy"])
 def test_rig_config_conflicts_refuse_to_start(env, needle, capsys):
     cs = load_shipped(**env)
     assert cs.build_channel_effects() == 2
@@ -393,6 +397,67 @@ def test_rig_warns_when_the_hang_cannot_cover_the_chain_delay(capsys):
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_PTT="1")
     cs.build_channel_effects()
     assert "SIM_HANG_MS" not in capsys.readouterr().err
+    # VOX keys on the delayed signal itself: no warning however short the hang
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_BLOCK="64",
+                      SIM_HANG_MS="2")
+    cs.build_channel_effects()
+    assert "SIM_HANG_MS" not in capsys.readouterr().err
+
+
+def _ptt_tail_loss_db(hang_ms, block=64):
+    """Energy a half-duplex PTT link fails to deliver, in dB re the burst, against
+    the same burst through a full-duplex link (which delivers everything)."""
+    burst = np.round(band_noise(48000, 300, 2700, 0.25, seed=11, rms=6000.0))
+    outs = {}
+    for name, hd in (("hd", "1"), ("fd", "0")):
+        cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX=hd, SIM_PTT="1",
+                          SIM_BLOCK=block, SIM_HANG_MS=hang_ms, SIM_TR_KEY_MS="0",
+                          SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0")
+        ab, _ba, ptt = built_pair(cs)
+        nb = len(burst) // cs.BLOCK
+        out = []
+        for k in range(nb + int(0.1 * cs.FS / cs.BLOCK)):
+            ptt.a = k < nb
+            blk = burst[k * cs.BLOCK:(k + 1) * cs.BLOCK] if k < nb else np.zeros(cs.BLOCK)
+            for c in range(cs.NCH):
+                ab.xin[c::cs.NCH] = blk.astype("<i2")
+            ab.process()
+            ab.nblocks += 1
+            out.append(ab.xout[0::cs.NCH].astype(np.float64))
+        outs[name] = np.concatenate(out)
+    lost = np.sum((outs["fd"] - outs["hd"]) ** 2)
+    return 10 * np.log10(lost / np.sum(outs["fd"] ** 2) + 1e-30)
+
+
+def test_rig_ptt_tail_needs_the_hang_the_warning_asks_for():
+    """The boundary the default-block test cannot reach (one 21 ms block of hang
+    always covers the 8 ms PA delay). With 1.3 ms blocks: a hang past the warning
+    threshold (2 x PA delay = 16 ms) delivers the tail; a hang equal to the PA
+    delay cuts it, which is what the startup warning is for."""
+    assert _ptt_tail_loss_db(hang_ms="20") < -60.0
+    assert _ptt_tail_loss_db(hang_ms="8") > -45.0
+
+
+def test_rig_vox_keys_later_by_the_pa_delay():
+    """VOX reads the PA output, so the key edge trails the legacy one by the PA's
+    delay (382 samples = 6 blocks of 64). No TX filter here, to isolate the PA."""
+    first = {}
+    for chain in ("legacy", "rig"):
+        cs = load_shipped(SIM_TX_CHAIN=chain, SIM_HALF_DUPLEX="1", SIM_BLOCK="64",
+                          SIM_RIG_BPF="off", SIM_TR_KEY_MS="0")
+        ab, _ba, _ptt = built_pair(cs)
+        t = np.arange(cs.BLOCK * 60)
+        x = 8000.0 * np.sin(2 * np.pi * 1000.0 * t / cs.FS)
+        x[:cs.BLOCK * 20] = 0.0
+        for k in range(60):
+            for c in range(cs.NCH):
+                ab.xin[c::cs.NCH] = x[k * cs.BLOCK:(k + 1) * cs.BLOCK].astype("<i2")
+            ab.process()
+            ab.nblocks += 1
+            if ab.keyed and chain not in first:
+                first[chain] = k
+    assert first["legacy"] == 20
+    assert 5 <= first["rig"] - first["legacy"] <= 7
 
 
 def test_rig_vox_keys_on_the_pa_output():
@@ -432,3 +497,35 @@ def test_channel_api_builds_the_rig_chain():
     assert ch._link.pa is not None and ch._link.pa.p == 2.0
     ch.process(np.zeros(ch.nsamp, dtype="<i2"))
     assert Channel(ChannelConfig())._link.pa is None
+
+
+def test_rig_calibration_reads_the_drive_at_the_pa_input(tmp_path):
+    """A modem whose envelope already reaches VSAT at TXGAIN=1.0: the PA OUTPUT
+    peak reads exactly VSAT however far over the modem is, so a gain computed from
+    it over-drives. The stats also carry the PA INPUT peak, which is linear in the
+    drive; calibrating on it puts the emitted peak on the target."""
+    from skywave import sweep_runner
+    x = band_noise(48000, 300, 2700, 2.0, seed=5)
+    x = np.round(x / np.max(np.abs(x)) * 31800.0)       # sample peak -0.26 dBFS
+    x = x[:len(x) // 1024 * 1024]
+    target = 32767.0 * 10 ** (-1.0 / 20)
+
+    def measure(gain, vsat="32767"):
+        stats = str(tmp_path / f"np_{gain}_{vsat}")
+        cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_PA_VSAT=vsat,
+                          SIM_STATS_SKIP_BLOCKS="0")
+        link = tx_only_link(cs, stats_path=stats)
+        drive(link, cs, x)
+        link.write_stats()
+        return json.load(open(stats))
+
+    d = measure("1.0")
+    assert d["clip_frac"] > 0 and d["robust_peak"] == 32767     # capped at VSAT
+    assert d["pa_in_robust_peak"] > 32767 * 1.03                # the truth
+    gain = target / sweep_runner.calib_peak(d)
+    after = measure(f"{gain:.6f}")
+    assert after["clip_frac"] == 0
+    assert abs(20 * np.log10(after["robust_peak"] / target)) < 0.01
+    # the gain a capped output peak would have given leaves the modem over target
+    naive = measure(f"{target / d['robust_peak']:.6f}")
+    assert 20 * np.log10(naive["pa_in_robust_peak"] / target) > 0.25

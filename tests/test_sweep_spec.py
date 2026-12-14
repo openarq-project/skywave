@@ -619,3 +619,87 @@ def test_tx_chain_column_reads_the_sims_own_report():
     assert sweep_runner.tx_chain_col({}) == ""                       # no stats at all
     assert sweep_runner.tx_chain_col({"n": 100, "act_rms": 5.0}) == "legacy"
     assert sweep_runner.tx_chain_col({"n": 100, "tx_chain": "rig"}) == "rig"
+
+
+# ---- review fold, 2026-12-14 ----------------------------------------------------
+
+def test_present_but_empty_tx_chain_beats_the_profile(tmp_path, monkeypatch):
+    """channel_sim applies a profile with setdefault: SIM_TX_CHAIN="" is PRESENT,
+    so the profile's chain is not applied and the sim runs legacy. The runner must
+    agree, or it would hand a legacy run the rig gain."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    prof = tmp_path / "rigged.toml"
+    prof.write_text('[tx]\nchain = "rig"\n')
+    assert sweep_runner.resolved_tx_chain(
+        {"SIM_PROFILE": str(prof), "SIM_TX_CHAIN": ""}) == "legacy"
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": str(prof)}) == "rig"
+
+
+def test_relative_profile_is_resolved_where_the_sim_runs(tmp_path, monkeypatch):
+    """The sim runs with cwd=BENCH_ROOT. A relative SIM_PROFILE that exists only
+    there must resolve; one that exists nowhere must not stop a legacy campaign
+    at start-up (the sim reports it)."""
+    root, elsewhere = tmp_path / "bench", tmp_path / "elsewhere"
+    root.mkdir(); elsewhere.mkdir()
+    (root / "p.toml").write_text('[tx]\nchain = "rig"\n')
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(root))
+    monkeypatch.chdir(elsewhere)
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "p.toml"}) == "rig"
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "missing.toml"}) == "legacy"
+    _clear_gain_env(monkeypatch)
+    (root / "results").mkdir()
+    (root / "results" / "vara_txgain.txt").write_text("1.5\n")
+    sweep_runner.require_txgain_or_die("vara", {"SIM_PROFILE": "missing.toml"})
+
+
+def test_pinned_txgain_under_rig_must_name_its_chain(tmp_path, monkeypatch):
+    """campaign_pep-style launchers read <modem>_txgain.txt and export TXGAIN. With
+    SIM_TX_CHAIN=rig that is the legacy gain on the rig chain."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SKYW_TXGAIN_CHAIN", raising=False)
+    monkeypatch.setenv("TXGAIN", "1.6964")
+    sweep_runner.require_txgain_or_die("vara", {})                  # legacy: unchanged
+    with pytest.raises(SystemExit) as e:
+        sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "legacy")
+    with pytest.raises(SystemExit):
+        sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+
+
+def test_calibration_peak_is_the_pa_input_under_rig():
+    assert sweep_runner.calib_peak({"robust_peak": 17232, "peak": 30000}) == 17232.0
+    assert sweep_runner.calib_peak({"peak": 30000}) == 30000.0
+    assert sweep_runner.calib_peak({}) == 0.0
+    rig = {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 35194}
+    assert sweep_runner.calib_peak(rig) == 35194.0
+
+
+def test_cell_env_carries_the_cells_chain(monkeypatch):
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    cells = [{"sigma": 0}, {"sigma": 0, "env": {"SIM_TX_CHAIN": "rig"}}]
+    assert [sweep_runner.resolved_tx_chain(sweep_runner.cell_env(c)) for c in cells] == \
+        ["legacy", "rig"]
+
+
+def test_resumed_corpus_keeps_its_own_header(tmp_path, capsys):
+    """Appending to a corpus that predates a column must not write ragged rows."""
+    out = tmp_path / "c.csv"
+    old = [c for c in sweep_runner.COLUMNS if c != "tx_chain"]
+    out.write_text(",".join(old) + "\n")
+    f, w = sweep_runner.open_corpus(str(out), sweep_runner.COLUMNS)
+    w.writerow({c: "x" for c in sweep_runner.COLUMNS})
+    f.close()
+    lines = out.read_text().splitlines()
+    assert lines[0].split(",") == old and len(lines[1].split(",")) == len(old)
+    assert "tx_chain" in capsys.readouterr().out
+    fresh = tmp_path / "n.csv"
+    fresh.write_text("")                                 # pre-touched, empty
+    f, w = sweep_runner.open_corpus(str(fresh), sweep_runner.COLUMNS)
+    w.writerow({c: "x" for c in sweep_runner.COLUMNS})
+    f.close()
+    assert fresh.read_text().splitlines()[0].split(",") == sweep_runner.COLUMNS

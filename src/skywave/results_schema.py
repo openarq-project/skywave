@@ -154,6 +154,21 @@ integer -- record the change in the changelog below.
     one shared seed, 1241, carried a handshake-fade realization into every poor
     cell's rep 1). Append = no bump; a scorer that groups reps must not assume
     seeds are shared across cells -- read this column.
+  results-schema/1 + tx_chain (2026-12-14): trailing column `tx_chain` appended --
+    the transmit chain channel_sim ACTUALLY ran (SIM_TX_CHAIN): "legacy" or "rig",
+    read back from the row's npstats (the sim writes the key only for a non-legacy
+    chain, so stats without it are legacy); "" when the row has no stats or on a
+    pre-existing corpus, which ran legacy. `rig_gen` does NOT separate the two (rig
+    is opt-in and the default is unchanged), so this column is the only per-row
+    marker. Rows are not comparable across it without care, because four existing
+    columns change their measurement point under rig:
+      * `peak_dbfs` -- the RF ENVELOPE peak at the PA output, after the TX rig
+        filter (the PEP), where legacy records a SAMPLE peak before the filter;
+      * `papr_db` -- that envelope peak over act_rms;
+      * `act_rms`, and so `snr3k`/`snr2k7` -- the transmitted audio after the TX
+        filter and the PA, where legacy measures before the filter.
+    `txgain` likewise comes from a per-chain calibration file
+    (sweep_runner.txgain_path). Append = no bump.
 """
 import csv
 import json
@@ -178,6 +193,7 @@ COLUMNS = [
     "peak_dbfs", "papr_db",
     "max_recovered_gap",
     "seed",
+    "tx_chain",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -202,6 +218,7 @@ COLUMN_TYPES = {
     "peak_dbfs": float, "papr_db": float,
     "max_recovered_gap": float,
     "seed": int,
+    "tx_chain": str,
 }
 
 

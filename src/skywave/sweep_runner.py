@@ -222,19 +222,56 @@ def snr3k_measured(act_rms, sigma):
     return round(9.0 + 20 * math.log10(act_rms / s), 1)
 
 
-def modem_txgain(modem):
-    """Optional equal-drive calibration: a per-modem TXGAIN from
-    results/<modem>_txgain.txt so modems are compared at matched drive. A missing file
-    means no calibration -> 1.0. EQUAL_GAIN=1 forces 1.0 regardless."""
+def resolved_tx_chain(env=None):
+    """The transmit chain channel_sim will run for `env` (default: the process
+    environment): SIM_TX_CHAIN, else a SIM_PROFILE's `[tx] chain`, else legacy.
+    Mirrors channel_sim's own resolution (explicit env beats the profile)."""
+    env = os.environ if env is None else env
+    chain = env.get("SIM_TX_CHAIN", "").strip().lower()
+    prof = env.get("SIM_PROFILE", "").strip()
+    if not chain and prof:
+        from skywave import channel_profile
+        chain = channel_profile.to_sim_env(
+            channel_profile.load_profile(prof)).get("SIM_TX_CHAIN", "").strip().lower()
+    return chain or "legacy"
+
+
+def txgain_path(modem, env=None):
+    """The equal-PEP calibration file for `modem` under the transmit chain `env`
+    selects: results/<modem>_txgain.txt for legacy (the historical name), and
+    results/<modem>_txgain.<chain>.txt otherwise.
+
+    One file per chain because the two chains measure the peak at different
+    points: legacy takes a SAMPLE peak before the TX rig filter, rig takes the RF
+    ENVELOPE peak at the PA output, after it. For the same modem they give
+    different gains, so a shared file would have a rig calibration silently
+    re-drive every legacy campaign (and the reverse)."""
+    chain = resolved_tx_chain(env)
+    sfx = "" if chain == "legacy" else f".{chain}"
+    return os.path.join(BENCH_ROOT, "results", f"{modem}_txgain{sfx}.txt")
+
+
+def modem_txgain(modem, env=None):
+    """Optional equal-drive calibration: a per-modem TXGAIN from the chain's
+    calibration file (txgain_path) so modems are compared at matched drive.
+    EQUAL_GAIN=1 forces 1.0 regardless.
+
+    A missing file means no calibration -> 1.0 for the legacy chain (main()'s
+    require_txgain_or_die is what stops an uncalibrated campaign). For any other
+    chain a missing file is fatal HERE as well: the chain can be chosen per cell
+    (a spec's `env`), which main()'s gate never sees, and falling back to 1.0 --
+    or to the legacy file -- would be a silently mis-driven row."""
     if os.environ.get("EQUAL_GAIN", "0").strip() == "1":
         return "1.0"
-    path = os.path.join(BENCH_ROOT, "results", f"{modem}_txgain.txt")
+    path = txgain_path(modem, env)
     if not os.path.exists(path):
+        if resolved_tx_chain(env) != "legacy":
+            require_txgain_or_die(modem, env)
         return "1.0"
     return open(path).read().strip()
 
 
-def require_txgain_or_die(modem):
+def require_txgain_or_die(modem, env=None):
     """A campaign run must be CALIBRATED. Refuse to run silently uncalibrated:
     that is exactly how bench4's repl/bridge blocks (2026-08-22) ran at
     TXGAIN=1.0 -- BENCH_ROOT defaulted to the CWD (not the campaign root), so
@@ -245,14 +282,19 @@ def require_txgain_or_die(modem):
     connectivity smoke where drive level does not matter)."""
     if ("TXGAIN" in os.environ or os.environ.get("EQUAL_GAIN", "0").strip() == "1"):
         return
-    path = os.path.join(BENCH_ROOT, "results", f"{modem}_txgain.txt")
+    path = txgain_path(modem, env)
     if os.path.exists(path):
         return
+    chain = resolved_tx_chain(env)
     msg = (f"no {path} and TXGAIN unset -- would run {modem} UNCALIBRATED at "
            f"TXGAIN=1.0, silently breaking the equal-drive comparison. Fix: set "
            f"BENCH_ROOT to the campaign root (or run from it) so "
-           f"results/{modem}_txgain.txt resolves; or pass TXGAIN=<gain>; or set "
+           f"results/{os.path.basename(path)} resolves; or pass TXGAIN=<gain>; or set "
            f"SKYW_ALLOW_UNCALIBRATED=1 for a DELIBERATE uncalibrated smoke.")
+    if chain != "legacy":
+        msg += (f" (SIM_TX_CHAIN={chain} has its own calibration: run "
+                f"--calibrate-pep with SIM_TX_CHAIN={chain} set. The legacy "
+                f"{modem}_txgain.txt is not valid for it.)")
     if os.environ.get("SKYW_ALLOW_UNCALIBRATED", "0").strip() == "1":
         print(f"WARNING (SKYW_ALLOW_UNCALIBRATED=1): {msg}", flush=True)
         return
@@ -326,15 +368,17 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
               f"(check {LOGDIR})", flush=True)
         return 1
     gain = (10.0 ** (target_dbfs / 20.0)) * 32767.0 / peak
-    outdir = os.path.join(BENCH_ROOT, "results")
-    os.makedirs(outdir, exist_ok=True)
-    out = os.path.join(outdir, f"{modem}_txgain.txt")
+    # One file per transmit chain (txgain_path): the runs above inherited this
+    # process's SIM_TX_CHAIN / SIM_PROFILE, so that is the chain they measured.
+    out = txgain_path(modem)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w") as f:
         f.write(f"{gain:.4f}\n")
     src = f" from [{peak_from}]" if len(conds) > 1 else ""
     print(f"\n{modem}: max robust_peak={peak:.0f} "
           f"({20 * math.log10(max(peak, 1) / 32767):+.1f} dBFS){src}, "
-          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS)", flush=True)
+          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS, "
+          f"tx_chain={resolved_tx_chain()})", flush=True)
     print(f"wrote {out}", flush=True)
     return 0
 
@@ -649,6 +693,16 @@ def peak_cols(stats):
             "papr_db": round(float(papr), 2) if str(papr) != "" else ""}
 
 
+def tx_chain_col(stats):
+    """The transmit chain the row ACTUALLY ran, read back from the sim's own stats
+    rather than from the env the runner believes it set: channel_sim writes
+    `tx_chain` only when it is not the legacy chain, so stats without the key ran
+    legacy. "" when there are no stats at all (the row never reached the sim)."""
+    if not stats:
+        return ""
+    return str(stats.get("tx_chain", "legacy"))
+
+
 def fade_resolved(env):
     """What channel_sim will ACTUALLY fade with: (name, delay_ms, doppler_hz).
 
@@ -735,7 +789,7 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     # equal-PEP drive unless the launcher pinned TXGAIN itself (campaign_pep
     # does) or EQUAL_GAIN=1 requests the historical baseline.
     if "TXGAIN" not in os.environ:
-        env["TXGAIN"] = modem_txgain(modem)
+        env["TXGAIN"] = modem_txgain(modem, env)   # per chain: see txgain_path
     # Optional cell label, folded into the log/npstats basename: two cells that differ
     # only by `env` (e.g. moderate s4000 with and without T/R jitter) would otherwise
     # write the SAME files and silently clobber each other's logs and stats.
@@ -970,7 +1024,11 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
            "ceiling_s": float(tmo),
            # Equal-PEP per-row verification (GEN2 §5.1): the shared-calibration
            # peak gate reads these instead of trusting the calibration held.
-           **peak_cols(stats)}
+           **peak_cols(stats),
+           # Which transmit chain ran (SIM_TX_CHAIN). rig_gen does not separate
+           # them, and peak_dbfs/papr_db/act_rms/snr3k are measured at different
+           # points under each -- see the results_schema changelog.
+           "tx_chain": tx_chain_col(stats)}
     writer.writerow(row); fcsv.flush()
     lbl = f" [{label}]" if label else ""
     print(f"[{modem}]{lbl} s={sigma}({row['snr3k']}dB) {watt} p={payload} r{rep}: "

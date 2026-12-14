@@ -542,3 +542,80 @@ def test_seed_column_is_in_the_schema():
     # append needs no version bump); a later append may follow it.
     assert COLUMNS.index("seed") > COLUMNS.index("max_recovered_gap")
 
+
+
+# --------------------------------------------------------------------------
+# SIM_TX_CHAIN: one equal-PEP calibration per transmit chain (2026-12-14).
+# Under `rig` the TX stats measure the PA output's RF envelope, after the TX
+# filter; under `legacy` a sample peak before it. The two give different gains
+# for the same modem, so they must never share a file.
+# --------------------------------------------------------------------------
+
+def test_txgain_file_is_per_tx_chain(tmp_path, monkeypatch):
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    res = tmp_path / "results"
+    assert sweep_runner.txgain_path("vara", {}) == str(res / "vara_txgain.txt")
+    assert sweep_runner.txgain_path("vara", {"SIM_TX_CHAIN": "legacy"}) == \
+        str(res / "vara_txgain.txt")
+    assert sweep_runner.txgain_path("vara", {"SIM_TX_CHAIN": " RIG "}) == \
+        str(res / "vara_txgain.rig.txt")
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")          # env=None reads the process env
+    assert sweep_runner.txgain_path("vara") == str(res / "vara_txgain.rig.txt")
+
+
+def test_txgain_chain_is_resolved_through_a_profile(tmp_path, monkeypatch):
+    """A profile can set the chain ([tx] chain), and channel_sim honours it, so the
+    runner must look there too or it would pair a rig run with the legacy gain."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    prof = tmp_path / "rigged.toml"
+    prof.write_text('[tx]\nchain = "rig"\n')
+    env = {"SIM_PROFILE": str(prof)}
+    assert sweep_runner.resolved_tx_chain(env) == "rig"
+    assert sweep_runner.txgain_path("vara", env).endswith("vara_txgain.rig.txt")
+    # explicit env beats the profile, as it does in channel_sim
+    assert sweep_runner.resolved_tx_chain(dict(env, SIM_TX_CHAIN="legacy")) == "legacy"
+
+
+def test_rig_cell_never_takes_the_legacy_gain(tmp_path, monkeypatch):
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "vara_txgain.txt").write_text("1.6964\n")
+    rig = {"SIM_TX_CHAIN": "rig"}
+    assert sweep_runner.modem_txgain("vara", {}) == "1.6964"
+    with pytest.raises(SystemExit) as e:               # a cell `env` selecting rig
+        sweep_runner.modem_txgain("vara", rig)
+    assert "vara_txgain.rig.txt" in str(e.value) and "UNCALIBRATED" in str(e.value)
+    with pytest.raises(SystemExit):                    # and the campaign-start gate
+        sweep_runner.require_txgain_or_die("vara", rig)
+    (tmp_path / "results" / "vara_txgain.rig.txt").write_text("1.4142\n")
+    assert sweep_runner.modem_txgain("vara", rig) == "1.4142"
+    assert sweep_runner.modem_txgain("vara", {}) == "1.6964"
+    sweep_runner.require_txgain_or_die("vara", rig)    # must not raise
+
+
+def test_rig_cell_uncalibrated_escapes(tmp_path, monkeypatch):
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    rig = {"SIM_TX_CHAIN": "rig"}
+    _clear_gain_env(monkeypatch)
+    monkeypatch.setenv("EQUAL_GAIN", "1")
+    assert sweep_runner.modem_txgain("vara", rig) == "1.0"
+    _clear_gain_env(monkeypatch)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    assert sweep_runner.modem_txgain("vara", rig) == "1.0"
+
+
+def test_legacy_cell_without_a_file_still_runs_at_unity(tmp_path, monkeypatch):
+    """Unchanged: run_cell on an uncalibrated legacy tree takes 1.0 (main()'s
+    require_txgain_or_die is what stops a campaign)."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    assert sweep_runner.modem_txgain("vara") == "1.0"
+    assert sweep_runner.modem_txgain("vara", {}) == "1.0"
+
+
+def test_tx_chain_column_reads_the_sims_own_report():
+    assert sweep_runner.tx_chain_col({}) == ""                       # no stats at all
+    assert sweep_runner.tx_chain_col({"n": 100, "act_rms": 5.0}) == "legacy"
+    assert sweep_runner.tx_chain_col({"n": 100, "tx_chain": "rig"}) == "rig"

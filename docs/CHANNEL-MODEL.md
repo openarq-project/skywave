@@ -71,7 +71,9 @@ Stages marked optional are opt-in knobs with a stated default; the two
 passband filters are on by default (`SIM_RIG_BPF=data`, 150-2900 Hz) and
 can be turned off; everything else always runs. TX statistics (peak / RMS /
 PAPR / clip fraction) are the equal-PEP calibration point. Keying is read
-off the signal at that same point. The following sections walk the chain in a slightly
+off the signal at that same point. Under `rig` the fade and the frequency
+offset work on the PA's complex output and add no delay of their own
+(Section 6.4). The following sections walk the chain in a slightly
 reordered sequence: the fade model, the noise model, the transmit chain,
 and the receive chain, followed by two properties that cut across the whole
 chain (linearity, and scheduled fading).
@@ -423,29 +425,56 @@ Two consequences of working on the envelope, both easy to trip over:
   the legacy chain does not show.
 
 Delay. The analytic signal comes from an FIR Hilbert transformer whose
-length sets how close to DC it stays accurate. The data passband starts at
-150 Hz, which needs 511 taps at 48 kHz (within 0.05 dB from 150 Hz up; the
-255 taps the fade stage uses are 2.7 dB down there). The length scales with
-the cable rate, so the delay is 5.3 ms at any rate. The wanted-sideband
-projection needs a second transformer of the same length, for 10.6 ms in
-total (5.3 ms with `fold`). A shorter second transformer was tried and
-rejected: it read the distortion landing in 150-175 Hz 0.7 to 0.9 dB low.
+length sets how close to the band edges it stays accurate. The data
+passband starts at 150 Hz, which needs 511 taps at 48 kHz (within 0.05 dB
+from 150 Hz up; the 255 taps the legacy fade stage uses are 2.7 dB down
+there). The length scales with the cable rate, so the delay is 5.3 ms at
+any rate. The wanted-sideband projection needs a second transformer of the
+same length, for 10.6 ms in total (5.3 ms with `fold`). A shorter second
+transformer was tried and rejected: it read the distortion landing in
+150-175 Hz 0.7 to 0.9 dB low.
+
+The length follows the TX filter, because a filter that starts higher
+leaves a wider guard band and a transformer's transition width goes as one
+over its length. What counts is the narrower of the two guard bands, the
+low edge or the distance from the high edge to half the cable rate; the
+length scales as 150 Hz over that, between 150 and 300 Hz:
+
+| TX filter | Taps at 48 kHz (8 kHz) | PA delay | with `fold` |
+|---|---|---|---|
+| `data`, 150-2900 Hz (default) | 511 (85) | 10.6 ms | 5.3 ms |
+| `default` 300-2700 Hz, `narrow` 300-2400 Hz | 255 (43) | 5.3 ms | 2.7 ms |
+| custom, 200-2800 Hz | 383 (63) | 8.0 ms | 4.0 ms |
+| none, or a low edge under 150 Hz | 511 (85) | 10.6 ms | 5.3 ms |
+
+The shorter transformer costs no accuracy. Streaming stage against an FFT
+reference, distortion compared per sub-band after the receive filter
+(Butterworth order 6 and 2, hard limit and Rapp, both cable rates): a
+300-2700 Hz signal with 255 taps agrees within 0.03 dB in every sub-band,
+as a 150-2900 Hz signal does with 511. Half of that again (127 taps) reads
+1.4 dB low just above the edge, which is why the scaling stops at 300 Hz.
+The run banner and the statistics (`pa_delay_ms`) record the delay in
+force.
+
 VOX keying follows the delayed signal. A PTT edge is not
 delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
 carries the last 10.6 ms of each burst; the simulator warns at startup if the
-hang is too short for that. An ARQ round trip is about 21 ms longer under
-`rig` than under `legacy`.
+hang is too short for that. With the data filter and no fade an ARQ round
+trip is about 21 ms longer under `rig` than under `legacy`; Section 6.4
+gives the other cases.
 
 The same delay changes what the key-settle gate removes. With PTT keying
 and the default `SIM_TR_KEY_MS` the first block after key-up is not
-delivered, in either chain. Under `rig` the signal reaches that gate 10.6 ms
-later, so 10.6 ms less of each burst's head is lost (10.7 ms against
-21.3 ms for a burst that starts with its PTT). A modem whose preamble is
+delivered, in either chain. Under `rig` the signal reaches that gate later
+by the PA delay, 10.6 ms with the data filter, so that much less of each
+burst's head is lost (10.7 ms against 21.3 ms for a burst that starts with
+its PTT). A modem whose preamble is
 only just long enough will therefore do better under `rig` for a reason
 that has nothing to do with the PA. When comparing the two chains on
 acquisition, account for it or set `SIM_TR_KEY_MS=0`.
 
-Two limits of the stage itself. It is accurate from 150 Hz up: content
+Two limits of the stage itself. It is accurate from the TX filter's low
+edge up, and never from below 150 Hz: content
 below that, or DC, is distorted as if clipped sample by sample (an
 over-driven 60 Hz tone shows a third harmonic at -22 dB), so the simulator
 warns at startup when `rig` runs with no TX filter or one reaching below
@@ -537,6 +566,55 @@ can set it for the whole run (the burst-edge note in Section 6.3). The
 statistics also record the 99.9 % and 99.99 % points of the PA-input
 envelope (`pa_in_p999`, `pa_in_p9999`), which do neither; they are
 reported and not yet used by the calibration.
+
+After the PA. The fade and the frequency offset are multiplications of the
+complex (analytic) signal. Under `legacy` each forms that signal for itself,
+with a 255-tap Hilbert transformer on the real samples. Under `rig` the PA
+has already formed it, to do its own work, so it hands on its complex
+output and the two stages multiply that; the real part is taken once, after
+both. Two things change.
+
+The delay those stages add goes away. One-way delay beyond the block
+quantum and the modelled link delay:
+
+| Cable rate | Chain | no fade | fade | fade + offset |
+|---|---|---|---|---|
+| 48 kHz | legacy | 0 | 2.65 ms | 5.3 ms |
+| 48 kHz | rig, `data` filter | 10.6 ms | 10.6 ms | 10.6 ms |
+| 48 kHz | rig, 300 Hz filter | 5.3 ms | 5.3 ms | 5.3 ms |
+| 8 kHz | legacy | 0 | 15.9 ms | 31.8 ms |
+| 8 kHz | rig, `data` filter | 10.5 ms | 10.5 ms | 10.5 ms |
+| 8 kHz | rig, 300 Hz filter | 5.3 ms | 5.3 ms | 5.3 ms |
+
+(The legacy transformer is 255 taps at either rate, so its delay in
+milliseconds is six times longer at 8 kHz.)
+
+The band-edge error of the short transformer goes away. At 48 kHz, 255 taps
+are 2.7 dB down at 150 Hz, which the legacy stages show as a faded carrier
+that is too weak and as a frequency shift that sends part of the carrier
+the wrong way. One carrier through the `poor` fade (power against what the
+two taps give that carrier, three realizations), and one carrier shifted
++10 Hz (the image 20 Hz below it, relative to the shifted carrier):
+
+| Carrier | Legacy faded power | Rig | Legacy shift image | Rig |
+|---|---|---|---|---|
+| 150 Hz | -1.2 dB | -0.02 dB | -16 dBc | -52 dBc |
+| 200 Hz | -0.6 dB | 0.0 dB | -23 dBc | -63 dBc |
+| 300 Hz | -0.05 dB | 0.0 dB | -46 dBc | -63 dBc |
+| 500 Hz | 0.0 dB | 0.0 dB | -61 dBc | -64 dBc |
+
+So under `legacy` at 48 kHz a waveform that uses 150-300 Hz has its lowest
+carriers faded 0.6 to 1.2 dB too deep on average, and any frequency offset
+puts an image of them in the passband. A waveform that starts at 500 Hz
+sees neither, which makes this another bias between the things being
+compared. At 8 kHz the legacy transformer is long for the rate and both
+chains are clean (images below -50 dBc; the legacy one is the lower there).
+`legacy` is left as it is because correcting it would move every faded
+baseline.
+
+The exception is `SIM_PA_SIDEBAND=fold`. A folded signal is not analytic, so
+there is nothing to hand on: the fade and the offset run their own
+transformers on it, with the legacy delay and band-edge figures.
 
 `rig` is refused together with the FM port (which owns the TX filter slot
 and has its own limiter) and with the App E compliance mode (which has no
@@ -659,6 +737,12 @@ align modem behavior against the known schedule. This is, as far as the
 available literature search turned up, not a published channel-simulator
 methodology; static per-cell testing is otherwise the norm.
 
+Under `legacy` a fading segment is later than an `off` segment by the fade
+stage's Hilbert delay (2.65 ms at 48 kHz, 15.9 ms at 8 kHz), so the signal
+steps in time at such a boundary and the two versions comb across the
+crossfade. Under `SIM_TX_CHAIN=rig` every segment has the same delay
+(Section 6.4).
+
 ## 10. Timing and frequency realism
 
 Beyond fading and noise, the model carries several timing and frequency
@@ -720,6 +804,13 @@ Deliberate exclusions, and the reasoning behind each:
   figure in the statistics yet, although Section 6.3 argues it should be a
   first-class output. Under `legacy` the PA's spectrum is not physical at
   all (in-band harmonics), so no spectral figure should be taken from it.
+- Band-edge accuracy of the legacy fade and frequency-offset stages at
+  48 kHz. Their 255-tap Hilbert transformer is 2.7 dB down at 150 Hz, so a
+  carrier there is faded 1.2 dB too deep on average and a frequency offset
+  leaves its image 16 dB down (Section 6.4 has the table). It is clean from
+  about 300 Hz up, at 8 kHz, and under `SIM_TX_CHAIN=rig` (except with
+  `SIM_PA_SIDEBAND=fold`). Not corrected under `legacy`, because that would
+  move every faded baseline.
 - TX filter shape. The transmit and receive passbands are Butterworth
   filters of a chosen order. Real SSB filters (crystal, mechanical, DSP)
   are steeper and ring differently, and under `SIM_TX_CHAIN=rig` that

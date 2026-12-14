@@ -81,7 +81,7 @@ agc = "data"
 """)
     env = cp.to_sim_env(cp.load_profile(path))
     assert env["SIM_NOISE_VD"] == "6"
-    assert env["SIM_RX_AGC"] == "1" and env["SIM_RX_AGC_MODE"] == "data"
+    assert env["SIM_RX_AGC"] == "data" and "SIM_RX_AGC_MODE" not in env
 
 
 def test_unknown_section_and_key_rejected(tmp_path):
@@ -140,3 +140,18 @@ def test_hfchan_cli_flag_overrides_profile(tmp_path):
     y = np.fromfile(outp, dtype="<i2").astype(np.float64)
     m = min(len(x), len(y))
     assert np.std(y[:m] - x[:m]) == pytest.approx(3000, rel=0.1)
+
+
+def test_profile_agc_reaches_the_preset_channel_sim_runs(tmp_path):
+    """End to end: a profile's `agc = "voice"` must build the 30/1000 ms AGC.
+    (It used to map to SIM_RX_AGC=1 + an unread SIM_RX_AGC_MODE, which ran the
+    2/100 ms follower whatever the profile said.)"""
+    import math
+    from conftest import load_sim
+    path = _write(tmp_path, '[rx]\nagc = "voice"\n')
+    cs = load_sim(**cp.to_sim_env(cp.load_profile(path)))
+    assert (cs.RX_AGC_ATTACK_MS, cs.RX_AGC_RELEASE_MS) == (30.0, 1000.0)
+    agc = cs.build_channel_effects().fx_ab.agc
+    assert agc.cr == pytest.approx(math.exp(-agc.sub / (cs.FS * 1.0)))
+    assert cp.to_sim_env(cp.load_profile(_write(tmp_path, "[rx]\nagc = true\n"))) == \
+        {"SIM_RX_AGC": "1"}

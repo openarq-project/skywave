@@ -27,7 +27,7 @@ Schema (all keys optional; unset -> the consumer's own default):
     [tx]       drive (== TXGAIN)  ·  pa_rapp_p  ·  alc_db
                chain (legacy | rig: TX filter -> ALC -> envelope PA, the order of a
                real SSB rig; a drive calibrated for one chain is not valid for the other)
-    [rx]       rig_bpf (off|data|voice|...)  ·  pad_db  ·  agc (data|voice)
+    [rx]       rig_bpf (off|default|data|narrow)  ·  pad_db  ·  agc (data|voice|1)
     [qrm]      occupancy  ·  inr_db
     [link]     delay_ms  ·  tr_key_ms  ·  tr_unkey_ms
     [reverse]  sigma  (-> the B->A / ACK-path noise floor)  ·  drive (-> station B drive)
@@ -140,8 +140,12 @@ def to_sim_env(prof):
         env["SIM_NOISE_VD"] = _fmt(float(noise["impulsive_vd_db"]))
     rx = prof.get("rx", {})
     if rx.get("agc"):
-        env["SIM_RX_AGC"] = "1"
-        env["SIM_RX_AGC_MODE"] = str(rx["agc"])
+        # SIM_RX_AGC carries the mode itself (1 | data | voice). Until 2026-12-14
+        # this wrote SIM_RX_AGC=1 plus a SIM_RX_AGC_MODE that channel_sim never
+        # read, so `agc = "data"` or "voice" silently ran the 2/100 ms follower.
+        # `agc = true` keeps meaning that follower.
+        env["SIM_RX_AGC"] = ("1" if rx["agc"] is True
+                             else str(rx["agc"]).strip().lower())
     return env
 
 

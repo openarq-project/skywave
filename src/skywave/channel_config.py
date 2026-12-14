@@ -50,8 +50,8 @@ class ChannelConfig:
     alc_preset: str = "off"         # SIM_ALC_PRESET
     # ---- RX chain ----
     rx_pad_db: float = -12.0        # SIM_RX_PAD_DB
-    rx_agc_mode: str = "0"          # SIM_RX_AGC     0=off | data | voice
-    rig_bpf: str = "data"           # SIM_RIG_BPF    off | data | voice | ...
+    rx_agc_mode: str = "0"          # SIM_RX_AGC     0=off | 1 | data | voice
+    rig_bpf: str = "data"           # SIM_RIG_BPF    off | default | data | narrow
     rig_order: int = 6              # SIM_RIG_ORDER
     # ---- fade (Watterson/CCIR) ----
     watterson: str = "off"          # SIM_WATTERSON  preset name or off

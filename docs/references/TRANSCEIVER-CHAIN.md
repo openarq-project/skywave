@@ -72,10 +72,11 @@ sourced claim.
 
 ## How this maps to skywave
 
-**Receiver AGC.** `SIM_RX_AGC=1` with `SIM_RX_AGC_MODE` selects one of two
+**Receiver AGC.** `SIM_RX_AGC` selects one of two
 literature presets: `data` (10 ms attack / 25 ms release, the
 MIL-STD-188-141C data-service timing) or `voice` (30 ms attack / 1000 ms
-release, 141C non-data timing). This is an opt-in receiver-emulation stage
+release, 141C non-data timing); `SIM_RX_AGC=1` is the older 2 ms / 100 ms
+follower. This is an opt-in receiver-emulation stage
 modeling burst-head gain error after a quiet gap; AGC stays out of the core
 channel path by default, matching the field doctrine quoted in Topic 1
 (the Furman and Nieto simulator-requirements paper, and F.1487's own

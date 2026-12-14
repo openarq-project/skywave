@@ -102,7 +102,7 @@ QRM model doc for the full parameterization.
 **TX/RX dynamics** (rows 12-13): `SIM_ALC_PRESET` selects a burst-onset
 ALC model ahead of the PA stage, `modern` (about 0.8 dB of overshoot
 over about 25 ms) or `legacy` (about 7 dB over about 2 ms, with roughly
-a 5 second re-arm time). `SIM_RX_AGC_MODE` selects a receive AGC model
+a 5 second re-arm time). `SIM_RX_AGC` selects a receive AGC model
 applied after noise injection, `data` (about 10 ms attack / 25 ms
 release) or `voice` (about 30 ms attack / around 1000 ms release).
 Exact preset numbers and signal-chain placement are documented in the

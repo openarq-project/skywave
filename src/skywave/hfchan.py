@@ -62,7 +62,9 @@ Under rig the stats are taken at the PA output: `peak` is the RF envelope peak (
 PEP, bounded by the PA ceiling), `clipped` counts envelope samples over it, and SNR3k
 is post-TX-filter, the power that leaves the rig. The PA delays the signal 10.6 ms
 (5.3 ms with fold); like the other Hilbert stages here it does not lengthen the
-output, so leave that much silence after a burst. The output file is int16 with no
+output, so leave that much silence after a burst. --freq and the fade take the PA's complex output directly
+under rig, so they add no delay of their own and are accurate down to the filter
+edge (not with fold, where they run their own transformer as before). The output file is int16 with no
 receive pad, and the wanted-sideband audio of an overdriven PA can exceed the PA's
 own ceiling by a dB or two, so put the ceiling below full scale (--pa-rapp 2,16000)
 when driving into it; OutClipped reports any output sample that hit the rail.
@@ -166,6 +168,14 @@ class FreqShift:
         self.hist[:] = buf[-self.hist_len:]
         self.t += n
         return out
+
+    def process_analytic(self, z):
+        """The same shift of a block that is already analytic (complex in and out,
+        no Hilbert transformer): --tx-chain rig hands this the PA's complex output."""
+        n = len(z)
+        ph = (2.0 * np.pi * self.foff / self.fs) * (self.t + np.arange(n))
+        self.t += n
+        return z * np.exp(1j * ph)
 
 
 class SsbFilter:
@@ -337,11 +347,15 @@ def main(argv=None):
     else:
         pa_p = None
     tx_ssb = alc_stage = env_pa = None
+    fade = resolve_fade(a)
+    # rig: the frequency shift and the fade take the PA's complex output directly
+    # (no Hilbert transformer of their own), unless the PA folds.
+    carry = rig and a.pa_sideband != "fold" and bool(a.freq or fade is not None)
     if rig:
         tx_ssb, alc_stage, env_pa = _build_rig_tx(a, Fs, pa_p,
-                                                  pa_vsat if pa_p is not None else None)
+                                                  pa_vsat if pa_p is not None else None,
+                                                  analytic=carry)
     foff_stage = FreqShift(Fs, a.freq) if a.freq else None
-    fade = resolve_fade(a)
     fade_stage = (watterson.WattersonChannel(Fs, fade[0], fade[1], a.dur, a.seed)
                   if fade is not None else None)
     impulsive = None
@@ -406,10 +420,18 @@ def main(argv=None):
             peak = max(peak, env_pa.blk_env_peak if rig else float(za.max()))
 
         # --- channel: freq shift -> fade ---
-        if foff_stage is not None:
-            w = foff_stage.process(w)
-        if fade_stage is not None:
-            w = fade_stage.process(w)
+        if carry:
+            zc = env_pa.z_out
+            if foff_stage is not None:
+                zc = foff_stage.process_analytic(zc)
+            if fade_stage is not None:
+                zc = fade_stage.process_analytic(zc)
+            w = zc.real.copy()
+        else:
+            if foff_stage is not None:
+                w = foff_stage.process(w)
+            if fade_stage is not None:
+                w = fade_stage.process(w)
 
         # --- additive noise (Gaussian or P.372 impulsive) + optional QRM ---
         noise = np.empty(n)
@@ -454,7 +476,7 @@ def main(argv=None):
     return 0
 
 
-def _build_rig_tx(a, Fs, pa_p, pa_vsat):
+def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
     """The --tx-chain rig stages: (TX SSB filter | None, ALC | None, EnvelopePA)."""
     spec = (a.tx_ssbfilt or "").strip().lower()
     if spec in ("off", "0"):
@@ -492,7 +514,8 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat):
         sys.exit(f"hfchan: under --tx-chain rig the PA ceiling (--clip, or the VSAT "
                  f"of --pa-rapp) must be in (0, 32767] (got {vsat:g}): the output "
                  "is int16 and full scale is the PEP reference")
-    return tx_ssb, alc_stage, EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold")
+    return tx_ssb, alc_stage, EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold",
+                                         analytic=analytic)
 
 
 class _Envelope:

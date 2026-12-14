@@ -355,3 +355,38 @@ def test_input_percentile_ignores_a_short_transient_and_the_duty():
     assert abs(20 * np.log10(pa.in_percentile(0.99) / 8000.0)) < 0.2
     assert pa.in_percentile(1.0) > 8000.0 * 1.5          # q = 1 is the maximum bin
     assert fxm.EnvelopePA(FS, 32767.0, 0.0).in_percentile(0.999) == 0.0
+
+
+# ------------------------------------------------------------------ the analytic output
+@pytest.mark.parametrize("p,backoff_db", [(0.0, 5.0), (2.0, 3.0)], ids=["hard", "rapp2"])
+def test_analytic_output_is_the_wanted_sideband_of_the_pa_output(p, backoff_db):
+    """analytic=True also hands on the complex signal the PA transmits in the wanted
+    sideband, for a fade or frequency shift to multiply. Checked as a complex
+    signal against the FFT reference: both parts, not a power."""
+    x = band_noise(FS, 150, 2900, 4.0, seed=11)
+    z = fft_analytic(x)
+    vsat = np.percentile(np.abs(z), 99.99) * 10 ** (-backoff_db / 20)
+    pa = fxm.EnvelopePA(FS, vsat, p, analytic=True)
+    out, zo = [], []
+    for k in range(0, len(x), 1024):
+        out.append(pa.process(x[k:k + 1024]))
+        zo.append(pa.z_out.copy())
+    out, zo = np.concatenate(out), np.concatenate(zo)
+    assert np.array_equal(zo.real, out), "the real part is the audio the PA returns"
+    ref = wanted_sideband(z * am_am(np.abs(z), vsat, p))
+    d, e = pa.gdelay, FS // 2
+    got, want = zo[d + e:-e], ref[e:-e - d]
+    err_db = 10 * np.log10(np.sum(np.abs(got - want) ** 2) / np.sum(np.abs(want) ** 2))
+    assert err_db < -45.0, f"analytic output is {err_db:.1f} dB from the reference"
+    # and it IS analytic: next to nothing below the carrier
+    spec = np.abs(np.fft.fft(got * np.hanning(len(got)))) ** 2
+    neg = spec[len(spec) // 2 + 1:].sum() / spec.sum()
+    assert 10 * np.log10(neg) < -50.0
+
+
+def test_analytic_output_costs_nothing_unless_asked_for_and_fold_has_none():
+    pa = fxm.EnvelopePA(FS, VSAT, 2.0)
+    pa.process(two_tone(VSAT)[:1024])
+    assert pa.z_out is None and not pa.analytic
+    with pytest.raises(ValueError, match="fold"):
+        fxm.EnvelopePA(FS, VSAT, 2.0, sideband=False, analytic=True)

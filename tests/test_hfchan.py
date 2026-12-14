@@ -392,10 +392,19 @@ def test_profile_rig_bpf_is_the_tx_filter_under_rig_and_agc_off_is_off(tmp_path)
     ({}, ()),
     ({"SIM_ALC_OVERSHOOT_DB": "3", "SIM_ALC_SETTLE_MS": "10"}, ("--tx-alc", "3,10")),
     ({"SIM_PA_SIDEBAND": "fold"}, ("--tx-sideband", "fold")),
-], ids=["rapp", "alc", "fold"])
+    # the stages after the PA: both front-ends hand them the PA's complex output
+    ({"SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223", "SIM_FADE_DUR_S": "30"},
+     ("--fade", "poor", "--seed", "1234", "--dur", "30")),
+    ({"SIM_FOFF_HZ": "10"}, ("--freq", "10")),
+    # ... and with the fold, where both run the fade on the folded real signal
+    ({"SIM_PA_SIDEBAND": "fold", "SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223",
+      "SIM_FADE_DUR_S": "30"},
+     ("--tx-sideband", "fold", "--fade", "poor", "--seed", "1234", "--dur", "30")),
+], ids=["rapp", "alc", "fold", "fade", "foff", "fold+fade"])
 def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     """Same input, same knobs: hfchan --tx-chain rig and channel_sim SIM_TX_CHAIN=rig
-    transmit the same samples (8 kHz mono, Rapp p=2 into compression, data filter)."""
+    transmit the same samples (8 kHz mono, Rapp p=2 into compression, data filter).
+    The simulator seeds its A->B fade with SIM_FADE_SEED + 11."""
     from test_tx_chain_order import load_shipped, tx_only_link, drive
     from test_envelope_pa import band_noise
     x = np.zeros(8000 * 2)
@@ -412,3 +421,31 @@ def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     want = drive(tx_only_link(cs), cs, x)
     assert np.max(np.abs(got)) > 8000
     assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
+
+
+def test_rig_shift_adds_no_delay_of_its_own(tmp_path):
+    """--tx-chain rig: a +10 Hz shift moves 1000 Hz to 1010 Hz and the output is
+    late by the PA's delay and nothing more (the legacy shift adds its own
+    Hilbert delay)."""
+    fs = 48000
+    t = np.arange(fs * 3) / fs
+    x = np.zeros(len(t))
+    x[fs:] = 8000.0 * np.sin(2 * np.pi * 1000.0 * t[:-fs])      # starts at exactly 1.0 s
+    inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
+    x.astype("<i2").tofile(inp)
+
+    def onset_ms(*args):
+        stats = _run(inp, outp, "--Fs", fs, "--sigma", "0", "--ssbfilt", "0", *args)
+        y = np.fromfile(outp, dtype="<i2").astype(np.float64)
+        first = int(np.argmax(np.abs(y) > 2000.0))
+        return 1000.0 * (first - fs) / fs, y, stats
+
+    base, _y, stats = onset_ms("--tx-chain", "rig", "--tx-ssbfilt", "off")
+    assert "delay=10.6ms" in stats
+    shifted, y, _ = onset_ms("--tx-chain", "rig", "--tx-ssbfilt", "off", "--freq", "10")
+    assert abs(shifted - base) < 0.1, "the shift must not add a delay under rig"
+    spec = np.abs(np.fft.rfft(y[-fs:]))
+    assert int(np.argmax(spec)) == 1010
+    legacy0, _y, _ = onset_ms()
+    legacy1, _y, _ = onset_ms("--freq", "10")
+    assert 2.0 < legacy1 - legacy0 < 3.2, "the legacy shift carries its 2.65 ms Hilbert delay"

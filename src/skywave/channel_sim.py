@@ -229,6 +229,11 @@ PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 #   * the PA delays the signal 10.6 ms (two FIR Hilbert transformers; 5.3 ms with
 #     SIM_PA_SIDEBAND=fold). VOX keying follows the delayed signal; a PTT edge is
 #     not delayed, and the hang tail (SIM_HANG_MS) carries the burst's last samples.
+#   * the fade and the frequency offset take the PA's complex (analytic) output
+#     directly, so neither adds the 2.65 ms Hilbert delay it has under legacy, and
+#     neither has that transformer's error below 300 Hz. (Not with
+#     SIM_PA_SIDEBAND=fold: a folded signal is not analytic, and those stages run
+#     their own transformer on it as under legacy.)
 #   * the TX stats peak/robust_peak are the RF envelope peak at the PA output (the
 #     PEP), not a sample peak, and clip_frac counts envelope samples over VSAT. A
 #     TXGAIN calibrated under legacy is not a calibration for rig, and vice versa.
@@ -256,10 +261,11 @@ if PA_SIDEBAND and PA_SIDEBAND not in PA_SIDEBANDS:
                      f"(use {'|'.join(PA_SIDEBANDS)})")
 
 
-def make_envelope_pa():
+def make_envelope_pa(analytic=False):
     """One direction's envelope PA for SIM_TX_CHAIN=rig, from the PA knobs."""
     from skywave import rig_effects
-    return rig_effects.EnvelopePA(FS, PA_VSAT, PA_P, sideband=PA_SIDEBAND != "fold")
+    return rig_effects.EnvelopePA(FS, PA_VSAT, PA_P, sideband=PA_SIDEBAND != "fold",
+                                  analytic=analytic)
 # RX pad: fixed gain applied to signal+noise
 # TOGETHER immediately before the int16 cast. Models the real practice of
 # setting RX audio output with headroom below ADC full scale; SNR-invariant by
@@ -972,7 +978,14 @@ class Link:
         # SIM_TX_CHAIN=rig: this direction's envelope PA (None = the legacy chain).
         # Built here rather than passed in, so every way of making a Link (run_rig,
         # SockLink, the in-process Channel, tests) gets the chain the knob names.
-        self.pa = make_envelope_pa() if TX_CHAIN == "rig" else None
+        # When a fade or a frequency offset follows, it also hands them its complex
+        # output (`_carry`; see deliver_block), unless it folds.
+        self._carry = (TX_CHAIN == "rig" and PA_SIDEBAND != "fold"
+                       and (fade is not None or getattr(fx, "foff", None) is not None)
+                       and (fade is None or hasattr(fade, "process_analytic")))
+        self._txz = None              # the PA's complex block, tx_shape -> deliver_block
+        self.pa = (make_envelope_pa(self._carry)
+                   if TX_CHAIN == "rig" else None)
         self.txdump_clipped = 0       # rig: dump samples clipped to int16 (see _tx_shape_rig)
         self.pa_in_peak = 0.0         # rig: RF envelope peak at the PA INPUT (the drive)
         self.pa_in_robust_peak = 0.0  # ... excluding the cold-start blocks, like robust_peak
@@ -1125,6 +1138,7 @@ class Link:
         m = self.pa.process(w[0::NCH])                # AM/AM on the RF envelope
         for c in range(NCH):
             w[c::NCH] = m
+        self._txz = self.pa.z_out                     # complex twin of m, for the fade/offset
         self.nclip = self.pa.nover * NCH              # envelope samples over VSAT, per cable sample
         # The drive: the envelope peak going INTO the PA. The output peak below is
         # capped at VSAT, so it cannot tell a calibration how far over the modem is.
@@ -1212,7 +1226,27 @@ class Link:
             m = self.rig_tx.process(w[0::NCH])
             for c in range(NCH):
                 w[c::NCH] = m
-        if self.fade is not None:
+        if self._carry:
+            # SIM_TX_CHAIN=rig: the fade and the frequency offset multiply the
+            # analytic signal, and the PA has just made it. They take that complex
+            # block and the real part is taken once, after both: no Hilbert
+            # transformer per stage (2.65 ms each, and -2.7 dB at 150 Hz at 48 kHz).
+            # The block is the one _tx_shape_rig left for THIS call; there is no
+            # falling back to the real samples, which would move the signal by a
+            # Hilbert delay mid-stream.
+            zc, self._txz = self._txz, None
+            if zc is None:
+                raise RuntimeError("Link.deliver_block: SIM_TX_CHAIN=rig carries the "
+                                   "PA's complex output to the fade/offset; call "
+                                   "tx_shape() once before each deliver_block()")
+            if self.fade is not None:
+                zc = self.fade.process_analytic(zc)
+            if self.fx is not None and self.fx.foff is not None:
+                zc = self.fx.foff.process_analytic(zc)
+            m = zc.real
+            for c in range(NCH):                      # linear stages: no clip (see below)
+                w[c::NCH] = m
+        elif self.fade is not None:
             f0 = self.fade.process(w[0::NCH])
             # The channel is LINEAR — no clip here. A constructive Watterson fade-up legitimately exceeds
             # int16 full scale (measured +10 dB over mean); it is carried in
@@ -1224,7 +1258,7 @@ class Link:
             # this stage no longer clips.
             for c in range(NCH):
                 w[c::NCH] = f0
-        if self.fx is not None and self.fx.foff is not None:
+        if not self._carry and self.fx is not None and self.fx.foff is not None:
             m = self.fx.foff.process(w[0::NCH])       # LO offset (one RF path -> all channels)
             for c in range(NCH):                      # linear stage: no clip
                 w[c::NCH] = m

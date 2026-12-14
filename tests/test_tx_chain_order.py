@@ -155,10 +155,10 @@ DATA_BAND = (150.0, 2900.0)
 
 def tx_only_link(cs, **kw):
     """A->B link with the TX rig filter and NO RX filter, so the output is the
-    transmitted signal itself (sigma 0, no fade)."""
+    transmitted signal itself (sigma 0), through the fade if one is configured."""
     eff = cs.build_channel_effects()
     assert not isinstance(eff, int)
-    return make_link(cs, rig_tx=eff.rig_ab_tx, fx=eff.fx_ab, **kw)
+    return make_link(cs, fade=eff.fade_ab, rig_tx=eff.rig_ab_tx, fx=eff.fx_ab, **kw)
 
 
 def drive(link, cs, mono):

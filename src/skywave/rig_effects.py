@@ -94,6 +94,22 @@ class FreqShift:
         self.t += n
         return out
 
+    def process_analytic(self, z):
+        """Shift a block that is ALREADY the analytic signal: z * e^(j*phi), complex
+        in and out, with the phase law of `process` and no Hilbert transformer (no
+        group delay, no image at the band edge). channel_sim uses it under
+        SIM_TX_CHAIN=rig, where the envelope PA supplies z; the caller takes the
+        real part. Use one entry or the other on an instance."""
+        n = len(z)
+        if self.ramp_to is None and not self.wdev:
+            ph = (2.0 * np.pi * self.foff / self.fs) * (self.t + np.arange(n))
+        else:
+            f = self._foff_at(self.t + np.arange(n) + 1)
+            ph = self.phase + np.cumsum(2.0 * np.pi * f / self.fs)
+            self.phase = float(ph[-1])
+        self.t += n
+        return z * np.exp(1j * ph)
+
 
 class ClockSkew:
     """Sample-clock mismatch (SIM_CLOCK_PPM): stateful fractional resampler.
@@ -289,6 +305,15 @@ class EnvelopePA:
     sideband=False is the plain Re{z g} (codec2 `ch --clip` and hfchan's
     AnalyticClip do this).
 
+    analytic=True (sideband only) also leaves the COMPLEX output of each block in
+    `z_out`: the wanted-sideband signal z - P+[d], whose real part is the audio
+    returned. A fade or a frequency shift multiplies a complex signal, so it can
+    take this one (their `process_analytic`) and need no Hilbert transformer of
+    its own. It costs one more convolution (H2 on Re d), so it is off unless a
+    stage will use it. `z_out` is None otherwise, and with sideband=False always:
+    z g is not an analytic signal (that is the fold), so there is nothing to
+    hand on that a second stage could treat as one.
+
     Counters (cumulative): `nover` = samples whose input envelope exceeded VSAT.
     Per block: `blk_env_peak` = peak of the PA's output RF envelope |z| g, the
     PEP of that block. It is bounded by VSAT by construction; the peak of the
@@ -297,7 +322,8 @@ class EnvelopePA:
     the gain ahead of the PA, which is what a drive calibration needs.
     """
 
-    def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None):
+    def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None,
+                 analytic=False):
         self.fs = fs
         self.vsat = float(vsat)
         if self.vsat <= 0.0:
@@ -306,6 +332,11 @@ class EnvelopePA:
         self.h, self.gdelay1 = _kaiser_hilbert(taps or envelope_pa_taps(fs))
         self.hist = np.zeros(len(self.h), dtype=np.float64)
         self.sideband = bool(sideband)
+        self.analytic = bool(analytic)
+        if self.analytic and not self.sideband:
+            raise ValueError("EnvelopePA: the fold (sideband=False) has no analytic "
+                             "output to hand on")
+        self.z_out = None
         self.gdelay2 = 0
         if self.sideband:
             self.h2, self.gdelay2 = _kaiser_hilbert(taps2 or len(self.h))
@@ -313,6 +344,7 @@ class EnvelopePA:
             self.hist_di = np.zeros(n2, dtype=np.float64)   # Im d, the H2 input
             self.hist_dr = np.zeros(n2, dtype=np.float64)   # Re d, delayed by D2
             self.hist_x = np.zeros(n2, dtype=np.float64)    # x(n - D1), delayed by D2
+            self.hist_q = np.zeros(n2, dtype=np.float64)    # H1[x], delayed by D2 (analytic)
         self.gdelay = self.gdelay1 + self.gdelay2
         self.nover = 0
         self.blk_env_peak = 0.0
@@ -383,6 +415,18 @@ class EnvelopePA:
         out = (b_x[base2:base2 + n]
                - 0.5 * (b_r[base2:base2 + n]
                         - hd_i[base2 - self.gdelay2: base2 - self.gdelay2 + n]))
+        if self.analytic:
+            # The quadrature of the same signal. P+[d] = (d + j H[d]) / 2, so
+            #   Re = (Re d - H2[Im d]) / 2     (used above)
+            #   Im = (Im d + H2[Re d]) / 2
+            # and the linear part is Im z = H1[x], delayed by D2 like x.
+            b_q = np.concatenate((self.hist_q, im))
+            hd_r = np.convolve(b_r, self.h2, mode="valid")
+            self.z_out = out + 1j * (
+                b_q[base2:base2 + n]
+                - 0.5 * (b_i[base2:base2 + n]
+                         + hd_r[base2 - self.gdelay2: base2 - self.gdelay2 + n]))
+            self.hist_q[:] = b_q[-n2:]
         self.hist_di[:] = b_i[-n2:]
         self.hist_dr[:] = b_r[-n2:]
         self.hist_x[:] = b_x[-n2:]

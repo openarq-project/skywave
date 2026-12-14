@@ -195,6 +195,9 @@ class WattersonChannel:
         self._buf = None    # persistent [hist | block] scratch (lazy: block size unknown)
         self._ar = None     # cached float64 arange for the interpolation grid
         self._wrap_warned = False   # one loud warning when the realization cycles
+        # process_analytic's delayed-tap history (complex), separate from `hist`
+        self._zhist = np.zeros(self.delay, dtype=np.complex128)
+        self._zbuf = None
 
     def _interp_grid(self, n):
         """(i0, frac) low-rate interpolation coordinates for the next `n` audio samples,
@@ -271,6 +274,37 @@ class WattersonChannel:
         self.t += n
         return out
 
+    def process_analytic(self, z):
+        """Fade a block that is ALREADY the analytic signal (complex, length N);
+        returns the faded complex block. Same two taps, same gain realization and
+        clock as `process`, without the Hilbert transformer: no group delay, and
+        none of its band-edge error (the 255-tap transformer is -2.7 dB at 150 Hz
+        at 48 kHz). The caller takes the real part once every complex stage has
+        run. channel_sim uses this under SIM_TX_CHAIN=rig, where the envelope PA
+        supplies z. Use one entry or the other on an instance: they share the
+        Doppler clock but not the signal history."""
+        n = len(z)
+        if self.delay:
+            if self._zbuf is None or self._zbuf.shape[0] != self.delay + n:
+                self._zbuf = np.zeros(self.delay + n, dtype=np.complex128)
+                self._zbuf[:self.delay] = self._zhist
+            zb = self._zbuf
+            zb[self.delay:] = z
+            z1 = zb[:n]                             # the same signal `delay` samples earlier
+        else:
+            z1 = z
+        i0, frac = self._interp_grid(n)
+        g1 = self.p1[i0] + (self.p1[i0 + 1] - self.p1[i0]) * frac
+        g2 = self.p2[i0] + (self.p2[i0 + 1] - self.p2[i0]) * frac
+        out = g1 * z
+        out += g2 * z1
+        out *= self.hf_gain
+        if self.delay:
+            self._zhist[:] = zb[n:]
+            zb[:self.delay] = self._zhist
+        self.t += n
+        return out
+
 
 class ScheduledFade:
     """A time sequence of Watterson (or pass-through 'off') segments within one
@@ -313,7 +347,7 @@ class ScheduledFade:
         self.cur = 0            # index of the currently-primary segment
         self._announced = 0     # highest transition index already logged
 
-    def _seg_out(self, seg, block):
+    def _seg_out(self, seg, block, analytic=False):
         # "blackout": total signal loss for the segment's duration (the GEN2
         # stall-wrongness cell -- a modem silent through no fault of its own).
         # Entered/left through the standard crossfade below, like any segment;
@@ -321,9 +355,22 @@ class ScheduledFade:
         if seg[0] == "blackout":
             return np.zeros_like(block)
         ch = seg[1]
-        return block if ch is None else ch.process(block)
+        if ch is None:
+            return block
+        return ch.process_analytic(block) if analytic else ch.process(block)
 
     def process(self, block):
+        return self._process(block, False)
+
+    def process_analytic(self, z):
+        """`process` for a block that is already the analytic signal (complex in,
+        complex out; see WattersonChannel.process_analytic). On this path every
+        segment has the same zero delay. On the real path a fading segment is one
+        Hilbert group delay (127 samples) later than an `off` one, so the signal
+        steps in time at such a boundary and combs across its crossfade."""
+        return self._process(z, True)
+
+    def _process(self, block, analytic):
         n = len(block)
         seg = self.segs[self.cur]
         # Advance to the segment whose span contains t (segments are contiguous;
@@ -338,7 +385,7 @@ class ScheduledFade:
                 if self.on_transition is not None:
                     self.on_transition(self.t / self.fs, self.segs[self.cur - 1][0],
                                        seg[0])
-        out = self._seg_out(seg, block)
+        out = self._seg_out(seg, block, analytic)
         # Crossfade the trailing edge of the PREVIOUS segment into this one for
         # `xfade` samples after each boundary (both segments must be advanced so
         # their Doppler clocks stay real-time; the previous one is run for its
@@ -347,7 +394,7 @@ class ScheduledFade:
             since = self.t - seg[2]
             if since < self.xfade:
                 prev = self.segs[self.cur - 1]
-                prev_out = self._seg_out(prev, block)
+                prev_out = self._seg_out(prev, block, analytic)
                 a = np.clip((since + np.arange(n)) / self.xfade, 0.0, 1.0)
                 out = a * out + (1.0 - a) * prev_out
             elif self.segs[self.cur - 1][1] is not None:

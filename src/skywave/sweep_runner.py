@@ -56,7 +56,7 @@ import os, sys, json, subprocess as sp, time, re, csv, math, signal
 import skywave
 import zlib
 from skywave.rig_version import RIG_GEN
-from skywave.results_schema import COLUMNS, RESULTS_SCHEMA, write_manifest
+from skywave.results_schema import COLUMNS, COLUMN_TYPES, RESULTS_SCHEMA, write_manifest
 
 SWEEPDIR = os.path.dirname(os.path.abspath(__file__))
 # Bench root: where per-run artifacts (logs, results) and an optional adapters.json live,
@@ -1216,9 +1216,15 @@ def main():
     n = sum(len(rep_range(c)) for c in cells)
     # Drop the versioned schema + provenance sidecar next to the corpus. Idempotent,
     # so a resumed run refreshes it. External consumers read_manifest()/read_corpus() it.
+    # A resumed corpus that kept an older header (open_corpus) must not get a
+    # manifest declaring columns its rows do not have.
+    kept = ({} if list(writer.fieldnames) == list(cols) else
+            {"columns": list(writer.fieldnames),
+             "column_types": {k: COLUMN_TYPES[k].__name__
+                              for k in writer.fieldnames if k in COLUMN_TYPES}})
     write_manifest(out, schema=RESULTS_SCHEMA, modem=modem, tag=tag,
                    spec=os.path.basename(spec), cells=len(cells), runs=n,
-                   bench_root=BENCH_ROOT, rig_gen=RIG_GEN)
+                   bench_root=BENCH_ROOT, rig_gen=RIG_GEN, **kept)
     print(f"=== {modem}: {len(cells)} cells, {n} runs -> {out} (tag={tag}) ===", flush=True)
     between_cell_cleanup()
     i = 0

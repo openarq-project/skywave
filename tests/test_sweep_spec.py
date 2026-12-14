@@ -703,3 +703,102 @@ def test_resumed_corpus_keeps_its_own_header(tmp_path, capsys):
     w.writerow({c: "x" for c in sweep_runner.COLUMNS})
     f.close()
     assert fresh.read_text().splitlines()[0].split(",") == sweep_runner.COLUMNS
+
+
+# ---- calibrate_pep and main() end to end, with the modem run faked ----------------
+
+def _fake_calibration(monkeypatch, tmp_path, stats_by_dir):
+    """Point the runner at tmp_path and replace the modem run with one that drops
+    the given per-direction stats where the sim would have written them."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path / "logs"))
+    (tmp_path / "logs").mkdir(exist_ok=True)
+
+    def fake_run(argv, cwd=None, env=None, **kw):
+        if argv and argv[0] == "timeout":
+            for sfx, d in stats_by_dir.items():
+                with open(env["NP_STATS"] + sfx, "w") as f:
+                    json.dump(d, f)
+        return type("P", (), {"returncode": 0})()
+    monkeypatch.setattr(sweep_runner.sp, "run", fake_run)
+
+
+def test_calibrate_pep_legacy_writes_the_historical_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {
+        ".11": {"robust_peak": 17232, "papr_robust_db": 11.4},
+        ".22": {"robust_peak": 16000, "papr_robust_db": 11.0}})
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    got = (tmp_path / "results" / "loopback_txgain.txt").read_text().strip()
+    assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 17232, abs=1e-4)
+    assert not (tmp_path / "results" / "loopback_txgain.rig.txt").exists()
+
+
+def test_calibrate_pep_rig_uses_the_pa_input_peak_and_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "loopback_txgain.txt").write_text("1.6948\n")
+    _fake_calibration(monkeypatch, tmp_path, {
+        ".11": {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 35194,
+                "papr_robust_db": 9.0}})
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    got = (tmp_path / "results" / "loopback_txgain.rig.txt").read_text().strip()
+    assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 35194, abs=1e-4)
+    # the legacy calibration is untouched
+    assert (tmp_path / "results" / "loopback_txgain.txt").read_text() == "1.6948\n"
+
+
+@pytest.mark.parametrize("env_chain,stats", [
+    ("rig", {"robust_peak": 17232}),                               # sim ran legacy
+    (None, {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 30000}),
+], ids=["asked-rig-ran-legacy", "asked-legacy-ran-rig"])
+def test_calibrate_pep_refuses_a_chain_mismatch(tmp_path, monkeypatch, env_chain, stats):
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    if env_chain:
+        monkeypatch.setenv("SIM_TX_CHAIN", env_chain)
+    else:
+        monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {".11": stats})
+    assert sweep_runner.calibrate_pep("loopback") == 1
+    assert not (tmp_path / "results").exists() or not list((tmp_path / "results").iterdir())
+
+
+def test_rig_cell_without_rig_calibration_stops_at_load(tmp_path, monkeypatch):
+    """Not at cell 40: a spec that uses rig anywhere is checked before any cell runs
+    and before the CSV is created."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "loopback_txgain.txt").write_text("1.5\n")
+    spec = _write_spec(tmp_path, [
+        {"sigma": 0, "payload": 512, "reps": 1, "label": "a"},
+        {"sigma": 0, "payload": 512, "reps": 1, "label": "b",
+         "env": {"SIM_TX_CHAIN": "rig"}}])
+    out = tmp_path / "out.csv"
+    monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, str(out), "t"])
+    with pytest.raises(SystemExit) as e:
+        sweep_runner.main()
+    assert "loopback_txgain.rig.txt" in str(e.value)
+    assert not out.exists()
+
+
+def test_resumed_old_corpus_gets_a_manifest_that_matches_it(tmp_path, monkeypatch):
+    from skywave.results_schema import read_manifest
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner, "run_cell", lambda *a, **k: None)
+    monkeypatch.setattr(sweep_runner.time, "sleep", lambda s: None)
+    out = tmp_path / "out.csv"
+    old = [c for c in COLUMNS if c != "tx_chain"]
+    out.write_text(",".join(old) + "\n")
+    spec = _write_spec(tmp_path, [{"sigma": 0, "payload": 512, "reps": 1}])
+    _run_main(monkeypatch, spec, str(out))
+    m = read_manifest(str(out))
+    assert m["columns"] == old and "tx_chain" not in m["column_types"]
+    fresh = tmp_path / "fresh.csv"
+    _run_main(monkeypatch, spec, str(fresh))
+    assert read_manifest(str(fresh))["columns"] == COLUMNS

@@ -539,6 +539,13 @@ def test_rig_warns_when_nothing_keeps_low_frequencies_from_the_pa(capsys):
     cs = load_shipped(SIM_TX_CHAIN="rig")
     cs.build_channel_effects()
     assert "150 Hz" not in capsys.readouterr().err
+    # the transformer rolls off toward half the cable rate too
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_RIG_LO="300", SIM_RIG_HI="3900")
+    assert not isinstance(cs.build_channel_effects(), int)
+    assert "accurate up to 3850 Hz" in capsys.readouterr().err
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_RIG_LO="300", SIM_RIG_HI="3800")
+    cs.build_channel_effects()
+    assert "WARNING SIM_TX_CHAIN" not in capsys.readouterr().err
     cs = load_shipped(SIM_RIG_BPF="off")                 # legacy: no such warning
     cs.build_channel_effects()
     assert "150 Hz" not in capsys.readouterr().err

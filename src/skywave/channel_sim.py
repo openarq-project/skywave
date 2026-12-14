@@ -2227,12 +2227,20 @@ def build_channel_effects():
         # back into a sample clipper (an over-driven 60 Hz tone shows a third
         # harmonic at -22 dB; DC under a tone reads as extra envelope). The TX
         # filter is what keeps such content away from it.
+        # The same holds 150 Hz below half the cable rate, where the transformer
+        # rolls off again (only reachable with a custom band at SIM_FS=8000).
         if rig_band is None or rig_band[0] < 150.0:
             print("channel_sim: WARNING SIM_TX_CHAIN=rig with "
                   + ("no TX rig filter" if rig_band is None
                      else f"a TX rig filter reaching down to {rig_band[0]:g} Hz")
                   + ": the envelope PA is accurate from 150 Hz up, and content "
                   "below that (or DC) is distorted as if clipped per sample",
+                  file=sys.stderr, flush=True)
+        elif FS / 2.0 - rig_band[1] < 150.0:
+            print("channel_sim: WARNING SIM_TX_CHAIN=rig with a TX rig filter "
+                  f"reaching up to {rig_band[1]:g} Hz at SIM_FS={FS}: the envelope "
+                  f"PA is accurate up to {FS / 2.0 - 150.0:g} Hz, and content above "
+                  "that is distorted as if clipped per sample",
                   file=sys.stderr, flush=True)
         # A PTT edge is not delayed but the signal is (the PA's Hilbert delay, plus
         # the filter's): the hang tail is what delivers a burst's last samples.

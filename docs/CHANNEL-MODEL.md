@@ -460,8 +460,8 @@ force.
 
 VOX keying follows the delayed signal. A PTT edge is not
 delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
-carries the last 10.6 ms of each burst; the simulator warns at startup if the
-hang is too short for that. With the data filter and no fade an ARQ round
+carries the end of each burst, the last 10.6 ms of it with the data filter;
+the simulator warns at startup if the hang is too short for that. With the data filter and no fade an ARQ round
 trip is about 21 ms longer under `rig` than under `legacy`; Section 6.4
 gives the other cases.
 
@@ -480,7 +480,8 @@ edge up, and never from below 150 Hz: content
 below that, or DC, is distorted as if clipped sample by sample (an
 over-driven 60 Hz tone shows a third harmonic at -22 dB), so the simulator
 warns at startup when `rig` runs with no TX filter or one reaching below
-150 Hz. And at an 8 kHz cable rate the sampled envelope misses the true
+150 Hz (or, at an 8 kHz cable rate, above 3850 Hz, where the transformer
+rolls off toward half the cable rate in the same way). And at an 8 kHz cable rate the sampled envelope misses the true
 peak between samples: by 0.15 dB on average and up to 0.3 dB for a
 150-2900 Hz signal, a little less for a narrower one. That reaches the
 reported peak and the calibration at `SIM_FS=8000`, not the distortion.

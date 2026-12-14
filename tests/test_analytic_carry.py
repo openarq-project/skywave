@@ -233,3 +233,25 @@ def test_deliver_block_refuses_a_block_the_pa_did_not_make():
     link.deliver_block(link.tx_shape())
     with pytest.raises(RuntimeError, match="tx_shape"):
         link.deliver_block(link.work)
+
+
+# ------------------------------------------------------------------ the PA sized to the band
+@pytest.mark.parametrize("env,taps,ms", [
+    ({}, 511, 10.6),                                         # data, 150-2900 (shipped)
+    ({"SIM_RIG_BPF": "default"}, 255, 5.3),                  # 300-2700
+    ({"SIM_RIG_BPF": "narrow"}, 255, 5.3),                   # 300-2400
+    ({"SIM_RIG_BPF": "off"}, 511, 10.6),                     # no filter: full length
+    ({"SIM_RIG_LO": "200", "SIM_RIG_HI": "2800"}, 383, 8.0),
+    ({"SIM_RIG_LO": "100", "SIM_RIG_HI": "2900"}, 511, 10.6),   # never longer
+    ({"SIM_RIG_LO": "600", "SIM_RIG_HI": "2400"}, 255, 5.3),    # never shorter
+    ({"SIM_FS": "8000", "SIM_RIG_BPF": "default"}, 43, 5.3),
+    ({"SIM_FS": "8000"}, 85, 10.6),
+], ids=["data", "default", "narrow", "off", "custom200", "low100", "high600",
+        "8k-default", "8k-data"])
+def test_link_sizes_the_pa_from_the_filter_in_its_tx_slot(env, taps, ms):
+    cs = load_shipped(SIM_TX_CHAIN="rig", **env)
+    link, twin = carry_link(cs)
+    assert len(link.pa.h) == taps and len(link.pa.h2) == taps
+    assert link.pa.delay_ms == pytest.approx(ms, abs=0.15)
+    # the banner describes the same PA the Links run
+    assert f"delay={link.pa.delay_ms:.1f}ms" in twin.rig_desc

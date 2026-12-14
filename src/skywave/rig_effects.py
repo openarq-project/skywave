@@ -247,13 +247,32 @@ def _kaiser_hilbert(ntaps, beta=5.0):
     return h, m
 
 
-def envelope_pa_taps(fs, taps_48k=511):
-    """Hilbert length for EnvelopePA: `taps_48k` at 48 kHz, scaled with fs so the
-    low band edge (150 Hz, where the SSB data passband starts) stays inside the
-    transformer's flat region at any cable rate. 511 -> 85 taps at 8 kHz. The
-    group delay is the same 5.3 ms either way."""
-    n = max(15, int(round(taps_48k * fs / 48000.0)))
-    return n if n % 2 else n + 1
+PA_EDGE_REF_HZ = 150.0      # the band edge `taps_48k` = 511 is sized for
+PA_EDGE_MAX_HZ = 300.0      # the widest guard band a shorter transformer is validated for
+
+
+def envelope_pa_taps(fs, taps_48k=511, band=None):
+    """Hilbert length for EnvelopePA: `taps_48k` at 48 kHz for a 150 Hz band edge,
+    scaled with fs so that edge stays inside the transformer's flat region at any
+    cable rate (511 -> 85 taps at 8 kHz, 5.3 ms of group delay either way).
+
+    `band` = (lo, hi) of the filter ahead of the PA lets the transformer be
+    shorter. A type-III transformer rolls off toward 0 Hz and toward fs/2 alike,
+    and its transition width goes as 1/length, so what sets the length is the
+    narrower guard band, min(lo, fs/2 - hi). The length scales as 150 Hz over
+    that: a 300 Hz edge needs half the taps and half the delay (255 at 48 kHz,
+    2.65 ms) for the accuracy 511 gives at 150 Hz. Measured 2026-12-14, streaming
+    against an FFT reference, distortion per sub-band after the receive filter,
+    Butterworth order 6 and 2, hard limit and Rapp: 300-2700 Hz with 255 taps
+    agrees within 0.03 dB in every sub-band, the same as 150-2900 Hz with 511;
+    127 taps reads 1.4 dB low in the lowest sixth of an octave. The guard band is
+    clamped to 150..300 Hz: below 150 the length stays at `taps_48k` (channel_sim
+    warns), above 300 nothing shorter has been validated. No band: full length."""
+    x = taps_48k * fs / 48000.0
+    if band is not None:
+        edge = min(float(band[0]), fs / 2.0 - float(band[1]))
+        x *= PA_EDGE_REF_HZ / min(max(edge, PA_EDGE_REF_HZ), PA_EDGE_MAX_HZ)
+    return max(15, 2 * int(round((x - 1.0) / 2.0)) + 1)       # nearest odd length
 
 
 class EnvelopePA:
@@ -276,8 +295,10 @@ class EnvelopePA:
     (2f1-f2, 3f1-2f2, ...) are real; this stage makes those and nothing else.
     AM/PM is not modelled (the same acknowledged gap as the ALC).
 
-    The output is delayed by `gdelay` samples (10.6 ms with the default
-    sideband=True, 5.3 ms without).
+    The output is delayed by `gdelay` samples: 10.6 ms with the default
+    sideband=True and a 150 Hz band edge, 5.3 ms without the projection, and half
+    of either when `band` says the filter ahead of the PA starts at 300 Hz or
+    above (see envelope_pa_taps).
     Far below VSAT the stage is a pure delay: with the hard limit the output is
     the delayed input bit for bit.
 
@@ -323,13 +344,13 @@ class EnvelopePA:
     """
 
     def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None,
-                 analytic=False):
+                 band=None, analytic=False):
         self.fs = fs
         self.vsat = float(vsat)
         if self.vsat <= 0.0:
             raise ValueError("EnvelopePA needs VSAT > 0")
         self.p = float(p)
-        self.h, self.gdelay1 = _kaiser_hilbert(taps or envelope_pa_taps(fs))
+        self.h, self.gdelay1 = _kaiser_hilbert(taps or envelope_pa_taps(fs, band=band))
         self.hist = np.zeros(len(self.h), dtype=np.float64)
         self.sideband = bool(sideband)
         self.analytic = bool(analytic)

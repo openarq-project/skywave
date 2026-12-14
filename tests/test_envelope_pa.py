@@ -390,3 +390,45 @@ def test_analytic_output_costs_nothing_unless_asked_for_and_fold_has_none():
     assert pa.z_out is None and not pa.analytic
     with pytest.raises(ValueError, match="fold"):
         fxm.EnvelopePA(FS, VSAT, 2.0, sideband=False, analytic=True)
+
+
+# ------------------------------------------------------------------ sized to the TX band
+@pytest.mark.parametrize("fs,band,taps", [
+    (48000, None, 511), (48000, (150.0, 2900.0), 511), (48000, (300.0, 2700.0), 255),
+    (48000, (300.0, 2400.0), 255), (48000, (200.0, 2800.0), 383),
+    (48000, (100.0, 2900.0), 511), (48000, (600.0, 2400.0), 255),
+    (8000, None, 85), (8000, (150.0, 2900.0), 85), (8000, (300.0, 2700.0), 43),
+    (8000, (300.0, 3800.0), 63),            # the HIGH edge is 200 Hz from Nyquist
+    (8000, (300.0, 3900.0), 85),            # 100 Hz from Nyquist: full length
+])
+def test_taps_follow_the_narrower_guard_band(fs, band, taps):
+    assert fxm.envelope_pa_taps(fs, band=band) == taps
+
+
+@pytest.mark.parametrize("fs", [48000, 8000])
+@pytest.mark.parametrize("p,backoff_db", [(0.0, 5.0), (2.0, 3.0)], ids=["hard", "rapp2"])
+def test_band_sized_pa_is_as_accurate_at_300_hz_as_the_full_one_at_150(fs, p, backoff_db):
+    """Half the delay for a 300 Hz band edge must not cost accuracy. Streaming PA
+    against the FFT reference, distortion compared per sub-band after the receive
+    filter, down to the lowest sixth of an octave above the edge (where a
+    too-short transformer reads 1.4 dB low: 127 taps at 48 kHz does)."""
+    from scipy.signal import butter, sosfilt
+    lo, hi = 300.0, 2700.0
+    sos = butter(6, [lo, hi], btype="band", fs=fs, output="sos")
+    x = sosfilt(sos, band_noise(fs, 50, 3600, 6.0, seed=5))
+    z = fft_analytic(x)
+    vsat = np.percentile(np.abs(z), 99.99) * 10 ** (-backoff_db / 20)
+    ref = wanted_sideband(z * am_am(np.abs(z), vsat, p)).real
+    pa = fxm.EnvelopePA(fs, vsat, p, band=(lo, hi))
+    assert abs(pa.delay_ms - 5.3) < 0.1
+    y = run(pa, x)
+    d, e = pa.gdelay, fs // 2
+    ya, yr, xr = y[d + e:-e], ref[e:-e - d], x[e:-e - d]
+    da, dr = sosfilt(sos, ya - xr)[e:], sosfilt(sos, yr - xr)[e:]
+    f = np.fft.rfftfreq(len(da), 1.0 / fs)
+    A, R = np.abs(np.fft.rfft(da)) ** 2, np.abs(np.fft.rfft(dr)) ** 2
+    for a, b in ((lo, lo * 7 / 6), (lo * 7 / 6, lo * 4 / 3), (lo * 4 / 3, lo * 2),
+                 (lo * 2, hi)):
+        m = (f >= a) & (f < b)
+        off = 10 * np.log10(A[m].sum() / R[m].sum())
+        assert abs(off) < 0.1, f"distortion in {a:.0f}-{b:.0f} Hz is {off:+.2f} dB off"

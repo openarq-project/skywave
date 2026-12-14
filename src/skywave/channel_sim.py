@@ -227,8 +227,11 @@ PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 #     envelope (rig_effects.EnvelopePA). SIM_PA_VSAT is honoured in both cases
 #     (legacy ignores it when SIM_PA_P=0 and clips at the int16 rail).
 #   * the PA delays the signal 10.6 ms (two FIR Hilbert transformers; 5.3 ms with
-#     SIM_PA_SIDEBAND=fold). VOX keying follows the delayed signal; a PTT edge is
-#     not delayed, and the hang tail (SIM_HANG_MS) carries the burst's last samples.
+#     SIM_PA_SIDEBAND=fold). The transformers are sized from the TX rig filter, so
+#     a filter that starts at 300 Hz (SIM_RIG_BPF=default|narrow) halves both
+#     figures (rig_effects.envelope_pa_taps). VOX keying follows the delayed
+#     signal; a PTT edge is not delayed, and the hang tail (SIM_HANG_MS) carries
+#     the burst's last samples.
 #   * the fade and the frequency offset take the PA's complex (analytic) output
 #     directly, so neither adds the 2.65 ms Hilbert delay it has under legacy, and
 #     neither has that transformer's error below 300 Hz. (Not with
@@ -261,11 +264,14 @@ if PA_SIDEBAND and PA_SIDEBAND not in PA_SIDEBANDS:
                      f"(use {'|'.join(PA_SIDEBANDS)})")
 
 
-def make_envelope_pa(analytic=False):
-    """One direction's envelope PA for SIM_TX_CHAIN=rig, from the PA knobs."""
+def make_envelope_pa(band=None, analytic=False):
+    """One direction's envelope PA for SIM_TX_CHAIN=rig, from the PA knobs. `band`
+    = (lo, hi) of the TX rig filter ahead of it, or None without one: it sizes the
+    PA's Hilbert transformers, and so its delay. The Links and the startup banner
+    all come through here, so they describe the same PA."""
     from skywave import rig_effects
     return rig_effects.EnvelopePA(FS, PA_VSAT, PA_P, sideband=PA_SIDEBAND != "fold",
-                                  analytic=analytic)
+                                  band=band, analytic=analytic)
 # RX pad: fixed gain applied to signal+noise
 # TOGETHER immediately before the int16 cast. Models the real practice of
 # setting RX audio output with headroom below ADC full scale; SNR-invariant by
@@ -882,6 +888,7 @@ class RigBPF:
     def __init__(self, lo_hz, hi_hz, order, fs):
         if _butter is None:
             raise RuntimeError("SIM_RIG_BPF / SIM_RIG_LO needs scipy (pip install scipy)")
+        self.band = (float(lo_hz), float(hi_hz))
         self.sos = np.ascontiguousarray(
             _butter(order, [lo_hz, hi_hz], btype="band", fs=fs, output="sos"))
         self.zi = np.zeros((self.sos.shape[0], 2))
@@ -978,13 +985,14 @@ class Link:
         # SIM_TX_CHAIN=rig: this direction's envelope PA (None = the legacy chain).
         # Built here rather than passed in, so every way of making a Link (run_rig,
         # SockLink, the in-process Channel, tests) gets the chain the knob names.
-        # When a fade or a frequency offset follows, it also hands them its complex
-        # output (`_carry`; see deliver_block), unless it folds.
+        # It is sized from the filter actually in this Link's TX slot. When a fade
+        # or a frequency offset follows, it also hands them its complex output
+        # (`_carry`; see deliver_block), unless it folds.
         self._carry = (TX_CHAIN == "rig" and PA_SIDEBAND != "fold"
                        and (fade is not None or getattr(fx, "foff", None) is not None)
                        and (fade is None or hasattr(fade, "process_analytic")))
         self._txz = None              # the PA's complex block, tx_shape -> deliver_block
-        self.pa = (make_envelope_pa(self._carry)
+        self.pa = (make_envelope_pa(getattr(rig_tx, "band", None), self._carry)
                    if TX_CHAIN == "rig" else None)
         self.txdump_clipped = 0       # rig: dump samples clipped to int16 (see _tx_shape_rig)
         self.pa_in_peak = 0.0         # rig: RF envelope peak at the PA INPUT (the drive)
@@ -2208,7 +2216,7 @@ def build_channel_effects():
 
     if TX_CHAIN == "rig":
         # Chain provenance in the banner (unset = the legacy banner, unchanged).
-        _pa = make_envelope_pa()                  # for its description; Links build their own
+        _pa = make_envelope_pa(rig_band)          # for its description; Links build their own
         _order = ">".join((["bpf"] if rig_band is not None else [])
                           + (["alc"] if ALC_DB else []) + ["pa"])
         rig_desc += f" tx_chain=rig({_order}) pa={_pa.describe()}"

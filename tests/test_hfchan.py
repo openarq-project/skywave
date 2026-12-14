@@ -396,11 +396,14 @@ def test_profile_rig_bpf_is_the_tx_filter_under_rig_and_agc_off_is_off(tmp_path)
     ({"SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223", "SIM_FADE_DUR_S": "30"},
      ("--fade", "poor", "--seed", "1234", "--dur", "30")),
     ({"SIM_FOFF_HZ": "10"}, ("--freq", "10")),
+    ({"SIM_RIG_BPF": "default", "SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223",
+      "SIM_FADE_DUR_S": "30"},
+     ("--tx-ssbfilt", "300,2700", "--fade", "poor", "--seed", "1234", "--dur", "30")),
     # ... and with the fold, where both run the fade on the folded real signal
     ({"SIM_PA_SIDEBAND": "fold", "SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223",
       "SIM_FADE_DUR_S": "30"},
      ("--tx-sideband", "fold", "--fade", "poor", "--seed", "1234", "--dur", "30")),
-], ids=["rapp", "alc", "fold", "fade", "foff", "fold+fade"])
+], ids=["rapp", "alc", "fold", "fade", "foff", "band300+fade", "fold+fade"])
 def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     """Same input, same knobs: hfchan --tx-chain rig and channel_sim SIM_TX_CHAIN=rig
     transmit the same samples (8 kHz mono, Rapp p=2 into compression, data filter).
@@ -423,10 +426,10 @@ def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
 
 
-def test_rig_shift_adds_no_delay_of_its_own(tmp_path):
-    """--tx-chain rig: a +10 Hz shift moves 1000 Hz to 1010 Hz and the output is
-    late by the PA's delay and nothing more (the legacy shift adds its own
-    Hilbert delay)."""
+def test_rig_shift_and_fade_add_no_delay_and_the_pa_follows_the_tx_filter(tmp_path):
+    """--tx-chain rig: a +10 Hz shift moves 1000 Hz to 1010 Hz, the output is late
+    by the PA's delay and nothing more (the legacy shift and fade each add their
+    own Hilbert delay), and a TX filter that starts at 300 Hz halves the PA delay."""
     fs = 48000
     t = np.arange(fs * 3) / fs
     x = np.zeros(len(t))
@@ -449,3 +452,5 @@ def test_rig_shift_adds_no_delay_of_its_own(tmp_path):
     legacy0, _y, _ = onset_ms()
     legacy1, _y, _ = onset_ms("--freq", "10")
     assert 2.0 < legacy1 - legacy0 < 3.2, "the legacy shift carries its 2.65 ms Hilbert delay"
+    _d, _y, stats = onset_ms("--tx-chain", "rig", "--tx-ssbfilt", "300,2700")
+    assert "delay=5.3ms" in stats

@@ -67,6 +67,11 @@ _MAP = {
     ("reverse", "sigma"): ("SIM_SIGMA_BA", float),
     ("reverse", "drive"): ("SIM_TXGAIN_B", float),
 }
+# The simulator's SIM_RIG_BPF presets (channel_sim.RIG_BPF_PRESETS; a test keeps
+# the two equal), for hfchan's rig-chain TX filter.
+RIG_BPF_BANDS = {"default": (300.0, 2700.0), "data": (150.0, 2900.0),
+                 "narrow": (300.0, 2400.0)}
+_OFF = ("false", "no", "off", "0", "none", "")
 # keys handled specially (validated as known, mapped by hand in to_sim_env)
 _SPECIAL = {("noise", "impulsive_vd_db"), ("rx", "agc"), ("meta", "name"),
             ("meta", "description")}
@@ -139,7 +144,7 @@ def to_sim_env(prof):
     if "impulsive_vd_db" in noise:
         env["SIM_NOISE_VD"] = _fmt(float(noise["impulsive_vd_db"]))
     rx = prof.get("rx", {})
-    if rx.get("agc") and str(rx["agc"]).strip().lower() not in ("false", "no", "off", "0"):
+    if rx.get("agc") and str(rx["agc"]).strip().lower() not in _OFF:
         # SIM_RX_AGC carries the mode itself (1 | data | voice). Until 2026-12-14
         # this wrote SIM_RX_AGC=1 plus a SIM_RX_AGC_MODE that channel_sim never
         # read, so `agc = "data"` or "voice" silently ran the 2/100 ms follower.
@@ -183,7 +188,14 @@ def to_hfchan_defaults(prof):
     # harness-only field it always was for hfchan.
     if d.get("tx_chain") == "rig" and "alc_db" in tx:
         d["alc"] = _fmt(float(tx["alc_db"]))
-    if rx.get("agc"):
+    # Under rig the profile's rig passband is hfchan's TX filter too, as it is the
+    # simulator's (hfchan's RX filter stays ch's fixed 300-2700 Hz --ssbfilt).
+    if d.get("tx_chain") == "rig" and "rig_bpf" in rx:
+        name = str(rx["rig_bpf"]).strip().lower()
+        band = RIG_BPF_BANDS.get(name)
+        d["tx_ssbfilt"] = ("off" if name in _OFF else
+                           f"{band[0]:g},{band[1]:g}" if band else name)
+    if rx.get("agc") and str(rx["agc"]).strip().lower() not in _OFF:
         d["agc"] = str(rx["agc"])
     if qrm.get("occupancy"):
         inr = qrm.get("inr_db")

@@ -175,8 +175,8 @@ def test_rapp_far_below_vsat_is_linear():
 def test_delay_is_the_sum_of_both_hilberts():
     ssb = fxm.EnvelopePA(FS, VSAT, 2.0)
     fold = fxm.EnvelopePA(FS, VSAT, 2.0, sideband=False)
-    assert fold.gdelay == 255 and ssb.gdelay == 255 + 127
-    assert abs(ssb.delay_ms - 7.96) < 0.01 and abs(fold.delay_ms - 5.31) < 0.01
+    assert fold.gdelay == 255 and ssb.gdelay == 255 + 255
+    assert abs(ssb.delay_ms - 10.63) < 0.01 and abs(fold.delay_ms - 5.31) < 0.01
     at8k = fxm.EnvelopePA(8000, VSAT, 2.0)
     assert abs(at8k.delay_ms - ssb.delay_ms) < 0.2, "the delay in ms does not depend on fs"
 
@@ -224,7 +224,7 @@ def test_rejects_a_nonpositive_vsat():
 
 
 def test_describe_names_the_model():
-    assert fxm.EnvelopePA(FS, 32767, 2.0).describe() == "env-rapp(p=2)@32767,ssb,delay=8.0ms"
+    assert fxm.EnvelopePA(FS, 32767, 2.0).describe() == "env-rapp(p=2)@32767,ssb,delay=10.6ms"
     assert (fxm.EnvelopePA(FS, 16000, 0.0, sideband=False).describe()
             == "env-hard@16000,dsb-fold,delay=5.3ms")
 
@@ -266,8 +266,8 @@ def test_matches_an_fft_envelope_pa_on_the_wanted_sideband(fs, p):
     resid = inband_power(ya - yr, fs, lo, hi)
     dist = inband_power(ya - a * xa, fs, lo, hi)
     dist_r = inband_power(yr - a * xa, fs, lo, hi)
-    assert 10 * np.log10(resid / dist_r) < -25.0, (
-        "streaming output differs from the FFT reference by more than -25 dB of "
+    assert 10 * np.log10(resid / dist_r) < -40.0, (
+        "streaming output differs from the FFT reference by more than -40 dB of "
         "the distortion itself")
     assert abs(10 * np.log10(dist / dist_r)) < 0.1, "in-band distortion power is off"
     assert dist_ref > 0
@@ -311,3 +311,47 @@ def test_opposite_sideband_product_is_removed_not_folded():
     assert ssb[300.0] < fold[300.0] - 35.0, "the wanted-sideband output must not carry it"
     assert abs(ssb[2400.0] - fold[2400.0]) < 0.1
     assert abs(ssb[f1] - fold[f1]) < 0.1
+
+
+@pytest.mark.parametrize("fs", [48000, 8000])
+@pytest.mark.parametrize("p", [0.0, 2.0], ids=["hard", "rapp2"])
+def test_distortion_is_right_at_the_low_band_edge(fs, p):
+    """The wideband reference test cannot see an error confined to the lowest
+    carriers: it dilutes to 0.02 dB. Sub-band by sub-band, the distortion the
+    stage puts at the bottom of the data passband must match the FFT model. (A
+    255-tap second Hilbert reads 0.7-0.9 dB low in 150-175 Hz.)"""
+    x = band_noise(fs, 150.0, 2900.0, 16.0, seed=2)
+    z = fft_analytic(x)
+    env = np.abs(z)
+    vsat = np.sqrt(np.mean(env ** 2)) * 10 ** (3.0 / 20)
+    y_ref = wanted_sideband(z * am_am(env, vsat, p)).real
+    a = np.dot(y_ref, x) / np.dot(x, x)
+    pa = fxm.EnvelopePA(fs, vsat, p)
+    y = run(pa, x)
+    d, edge = pa.gdelay, fs // 2
+    ya, yr, xa = y[d + edge:-edge], y_ref[edge:-edge - d], x[edge:-edge - d]
+    for lo, hi in ((150, 175), (175, 200), (200, 250), (250, 300), (300, 2900)):
+        err = 10 * np.log10(inband_power(ya - a * xa, fs, lo, hi)
+                            / inband_power(yr - a * xa, fs, lo, hi))
+        assert abs(err) < 0.1, f"{lo}-{hi} Hz distortion is {err:+.2f} dB off"
+
+
+def test_input_percentile_ignores_a_short_transient_and_the_duty():
+    """in_percentile(q) is the drive level the envelope stays under for a fraction
+    q of its ACTIVE time: one sub-millisecond spike does not move it, and neither
+    does silence around the burst."""
+    t = np.arange(FS * 2) / FS
+    x = 8000.0 * np.sin(2 * np.pi * 1000.0 * t)
+    x[:1000] = 0.0
+    x[-FS // 2:] = 0.0                                   # a quarter of the run silent
+    x[FS // 2:FS // 2 + 20] *= 3.0                       # a 0.4 ms spike
+    pa = fxm.EnvelopePA(FS, 32767.0, 0.0)
+    peaks = []
+    for k in range(0, len(x), 1024):
+        pa.process(x[k:k + 1024])
+        peaks.append(pa.blk_in_peak)
+    assert max(peaks) > 8000.0 * 1.5                     # the maximum sees the spike
+    # the hard edges and the spike ring for a few ms in all; 1 % of 1.5 s is 15 ms
+    assert abs(20 * np.log10(pa.in_percentile(0.99) / 8000.0)) < 0.2
+    assert pa.in_percentile(1.0) > 8000.0 * 1.5          # q = 1 is the maximum bin
+    assert fxm.EnvelopePA(FS, 32767.0, 0.0).in_percentile(0.999) == 0.0

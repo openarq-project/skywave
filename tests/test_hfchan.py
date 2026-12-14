@@ -284,18 +284,18 @@ def test_rig_alc_overshoots_the_burst_head(tmp_path):
     base, alc = tmp_path / "b.raw", tmp_path / "a.raw"
     common = ("--tx-chain", "rig", "--tx-ssbfilt", "off", "--ssbfilt", 0, "--quiet")
     _run(inp, base, *common)
-    _run(inp, alc, *common, "--alc", "6,10")
+    _run(inp, alc, *common, "--tx-alc", "6,10")
     b = np.fromfile(base, dtype="<i2").astype(np.float64)
     a = np.fromfile(alc, dtype="<i2").astype(np.float64)
-    head = slice(80, 160)                       # 10-20 ms in: past the 8 ms PA delay
+    head = slice(96, 176)                       # 12-22 ms in: past the 10.6 ms PA delay
     tail = slice(FS, FS + 800)
     assert np.std(a[head]) / np.std(b[head]) > 1.25, "the head carries the overshoot"
     assert np.std(a[tail]) / np.std(b[tail]) == pytest.approx(1.0, abs=0.01)
 
 
 @pytest.mark.parametrize("args,needle", [
-    (("--alc", "3"), "--tx-chain rig"),
-    (("--pa-sideband", "fold"), "--tx-chain rig"),
+    (("--tx-alc", "3"), "--tx-chain rig"),
+    (("--tx-sideband", "fold"), "--tx-chain rig"),
     (("--tx-ssbfilt", "300,2700"), "--tx-chain rig"),
     (("--tx-chain", "rig", "--pa-rapp", "2", "--clip", "9000"), "--pa-rapp"),
     (("--tx-chain", "rig", "--tx-ssbfilt", "2900,150"), "--tx-ssbfilt"),
@@ -341,7 +341,7 @@ def test_profile_chain_typo_is_refused(tmp_path):
 
 def test_rig_profile_overridden_to_legacy_drops_its_alc(tmp_path):
     """--tx-chain legacy over a rig profile with alc_db: the ALC goes with the chain
-    (it used to exit blaming an --alc the user never typed). A typed --alc under
+    (it used to exit blaming an --tx-alc the user never typed). A typed --tx-alc under
     legacy is still refused."""
     prof = tmp_path / "rig.toml"
     prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
@@ -351,7 +351,7 @@ def test_rig_profile_overridden_to_legacy_drops_its_alc(tmp_path):
     assert "tx_chain: rig" not in stats
     with pytest.raises(SystemExit):
         _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy",
-             "--alc", "3")
+             "--tx-alc", "3")
 
 
 def test_abbreviated_alc_under_legacy_is_still_refused(tmp_path):
@@ -360,4 +360,55 @@ def test_abbreviated_alc_under_legacy_is_still_refused(tmp_path):
     inp = tmp_path / "in.raw"
     _tone(inp, secs=0.2)
     with pytest.raises(SystemExit):
-        _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy", "--al", "5")
+        _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy",
+             "--tx-a", "5")
+
+
+def test_base_flag_abbreviations_still_resolve(tmp_path):
+    """The rig flags are all --tx-*: --pa (for --pa-rapp) and --a (for --agc) were
+    unambiguous before them and must stay so."""
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.2)
+    _run(inp, tmp_path / "o.raw", "--pa", "2,16000", "--a", "--quiet")
+
+
+def test_profile_rig_bpf_is_the_tx_filter_under_rig_and_agc_off_is_off(tmp_path):
+    from skywave import channel_profile
+    from conftest import load_sim
+    assert channel_profile.RIG_BPF_BANDS == load_sim().RIG_BPF_PRESETS
+    prof = tmp_path / "p.toml"
+    prof.write_text('[tx]\nchain = "rig"\n[rx]\nrig_bpf = "narrow"\nagc = "off"\n')
+    d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
+    assert d["tx_ssbfilt"] == "300,2400" and "agc" not in d
+    prof.write_text('[tx]\nchain = "rig"\n[rx]\nrig_bpf = "off"\n')
+    d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
+    assert d["tx_ssbfilt"] == "off"
+    prof.write_text('[rx]\nrig_bpf = "narrow"\n')            # legacy: as before
+    d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
+    assert "tx_ssbfilt" not in d
+
+
+@pytest.mark.parametrize("extra_env,extra_args", [
+    ({}, ()),
+    ({"SIM_ALC_OVERSHOOT_DB": "3", "SIM_ALC_SETTLE_MS": "10"}, ("--tx-alc", "3,10")),
+    ({"SIM_PA_SIDEBAND": "fold"}, ("--tx-sideband", "fold")),
+], ids=["rapp", "alc", "fold"])
+def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
+    """Same input, same knobs: hfchan --tx-chain rig and channel_sim SIM_TX_CHAIN=rig
+    transmit the same samples (8 kHz mono, Rapp p=2 into compression, data filter)."""
+    from test_tx_chain_order import load_shipped, tx_only_link, drive
+    from test_envelope_pa import band_noise
+    x = np.zeros(8000 * 2)
+    x[3000:] = np.round(band_noise(8000, 300, 2700, 2.0, seed=4, rms=5000.0))[3000:]
+    x = x[:len(x) // 1024 * 1024]
+    inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
+    x.astype("<i2").tofile(inp)
+    _run(inp, outp, "--tx-chain", "rig", "--pa-rapp", "2,16000", "--gain", "2.0",
+         "--sigma", "0", "--ssbfilt", "0", "--quiet", *extra_args)
+    got = np.fromfile(outp, dtype="<i2").astype(np.float64)
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_LINK_DELAY_MS="0", **extra_env)
+    want = drive(tx_only_link(cs), cs, x)
+    assert np.max(np.abs(got)) > 8000
+    assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"

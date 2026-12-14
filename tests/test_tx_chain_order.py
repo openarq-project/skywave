@@ -280,7 +280,7 @@ def test_rig_stats_report_the_rf_envelope_and_name_the_chain(tmp_path):
     link.write_stats()
     d = json.load(open(stats))
     assert d["tx_chain"] == "rig"
-    assert d["pa"] == "env-rapp(p=2)@16000,ssb,delay=8.0ms"
+    assert d["pa"] == "env-rapp(p=2)@16000,ssb,delay=10.6ms"
     assert d["peak_ref"] == "rf_envelope"
     assert 0.9 * vsat < d["robust_peak"] < vsat, "Rapp approaches VSAT, never reaches it"
     # clip_frac is a fraction of samples whatever the cable channel count
@@ -354,7 +354,7 @@ def test_rig_banner_names_the_chain_and_legacy_banner_is_unchanged(capsys):
                             "pa=env-rapp(p=2)@32767,dsb-fold,delay=5.3ms")
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_RIG_BPF="off")
     assert cs.build_channel_effects().rig_desc == (
-        "rig_bpf=off tx_chain=rig(pa) pa=env-hard@32767,ssb,delay=8.0ms")
+        "rig_bpf=off tx_chain=rig(pa) pa=env-hard@32767,ssb,delay=10.6ms")
     cs = load_shipped()
     assert cs.build_channel_effects().rig_desc == "rig_bpf=data(150-2900Hz,ord6)"
 
@@ -362,7 +362,7 @@ def test_rig_banner_names_the_chain_and_legacy_banner_is_unchanged(capsys):
 # ------------------------------------------------------------------ keying
 def test_rig_ptt_delivers_the_whole_burst_tail():
     """Under PTT the key edge is not delayed but the signal is, by the TX filter
-    and the PA (8 ms). The hang tail has to carry the burst's last samples. Same
+    and the PA (10.6 ms). The hang tail has to carry the burst's last samples. Same
     burst through a half-duplex PTT link and a full-duplex one: once RF is up the
     two outputs must be identical to the end of the tail."""
     burst = np.round(band_noise(48000, 300, 2700, 0.5, seed=11, rms=6000.0))
@@ -431,16 +431,16 @@ def _ptt_tail_loss_db(hang_ms, block=64):
 
 def test_rig_ptt_tail_needs_the_hang_the_warning_asks_for():
     """The boundary the default-block test cannot reach (one 21 ms block of hang
-    always covers the 8 ms PA delay). With 1.3 ms blocks: a hang past the warning
-    threshold (2 x PA delay = 16 ms) delivers the tail; a hang equal to the PA
-    delay cuts it, which is what the startup warning is for."""
-    assert _ptt_tail_loss_db(hang_ms="20") < -60.0
+    always covers the 10.6 ms PA delay). With 1.3 ms blocks: a hang past the
+    warning threshold (2 x PA delay = 21 ms) delivers the tail; a hang shorter
+    than the PA delay cuts it, which is what the startup warning is for."""
+    assert _ptt_tail_loss_db(hang_ms="28") < -60.0
     assert _ptt_tail_loss_db(hang_ms="8") > -45.0
 
 
 def test_rig_vox_keys_later_by_the_pa_delay():
     """VOX reads the PA output, so the key edge trails the legacy one by the PA's
-    delay (382 samples = 6 blocks of 64). No TX filter here, to isolate the PA."""
+    delay (510 samples = 8 blocks of 64). No TX filter here, to isolate the PA."""
     first = {}
     for chain in ("legacy", "rig"):
         cs = load_shipped(SIM_TX_CHAIN=chain, SIM_HALF_DUPLEX="1", SIM_BLOCK="64",
@@ -457,7 +457,7 @@ def test_rig_vox_keys_later_by_the_pa_delay():
             if ab.keyed and chain not in first:
                 first[chain] = k
     assert first["legacy"] == 20
-    assert 5 <= first["rig"] - first["legacy"] <= 7
+    assert 7 <= first["rig"] - first["legacy"] <= 9
 
 
 def test_rig_vox_keys_on_the_pa_output():
@@ -486,7 +486,7 @@ def test_rig_runs_at_each_cable_rate(fs, nch):
     link = tx_only_link(cs)
     x = np.round(band_noise(fs, 300, 2700, 2.0, seed=3, rms=6000.0))
     y = drive(link, cs, x[:len(x) // cs.BLOCK * cs.BLOCK])
-    assert abs(link.pa.delay_ms - 8.0) < 0.2
+    assert abs(link.pa.delay_ms - 10.6) < 0.2
     assert np.std(y[fs // 2:]) > 100
 
 
@@ -529,3 +529,56 @@ def test_rig_calibration_reads_the_drive_at_the_pa_input(tmp_path):
     # the gain a capped output peak would have given leaves the modem over target
     naive = measure(f"{target / d['robust_peak']:.6f}")
     assert 20 * np.log10(naive["pa_in_robust_peak"] / target) > 0.25
+
+
+def test_rig_warns_when_nothing_keeps_low_frequencies_from_the_pa(capsys):
+    for env in ({"SIM_RIG_BPF": "off"}, {"SIM_RIG_LO": "50", "SIM_RIG_HI": "2900"}):
+        cs = load_shipped(SIM_TX_CHAIN="rig", **env)
+        assert not isinstance(cs.build_channel_effects(), int)
+        assert "accurate from 150 Hz" in capsys.readouterr().err
+    cs = load_shipped(SIM_TX_CHAIN="rig")
+    cs.build_channel_effects()
+    assert "150 Hz" not in capsys.readouterr().err
+    cs = load_shipped(SIM_RIG_BPF="off")                 # legacy: no such warning
+    cs.build_channel_effects()
+    assert "150 Hz" not in capsys.readouterr().err
+
+
+def test_rig_stats_carry_envelope_percentiles(tmp_path):
+    stats = str(tmp_path / "np")
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_STATS_SKIP_BLOCKS="0")
+    link = tx_only_link(cs, stats_path=stats)
+    x = np.round(band_noise(cs.FS, 300, 2700, 4.0, seed=7, rms=4000.0))
+    drive(link, cs, x[:len(x) // cs.BLOCK * cs.BLOCK])
+    link.write_stats()
+    d = json.load(open(stats))
+    assert 0 < d["pa_in_p999"] < d["pa_in_p9999"] <= d["pa_in_peak"] * 1.01
+    # Gaussian-like signal: the 99.9 % envelope point is 3.7 x its sigma (Rayleigh)
+    sigma = d["act_rms"]
+    assert abs(20 * np.log10(d["pa_in_p999"] / (3.717 * sigma))) < 0.5
+
+
+def test_rig_ptt_head_at_the_default_settle_time():
+    """With the shipped SIM_TR_KEY_MS (one block) the settle gate removes the first
+    block after key-up in both chains. The rig signal arrives later by the PA and
+    filter delay, so less of the BURST is lost: a difference between the chains
+    that is not the PA model, and matters to preamble-sensitive modems."""
+    lost = {}
+    for chain in ("legacy", "rig"):
+        cs = load_shipped(SIM_TX_CHAIN=chain, SIM_HALF_DUPLEX="1", SIM_PTT="1",
+                          SIM_RIG_BPF="off", SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0")
+        assert cs.TR_KEY_BLOCKS == 1
+        ab, _ba, ptt = built_pair(cs)
+        out = []
+        for k in range(8):
+            ptt.a = True
+            ab.xin[:] = 8000                           # a burst that starts with PTT
+            ab.process()
+            ab.nblocks += 1
+            out.append(ab.xout[0::cs.NCH].astype(np.float64))
+        y = np.concatenate(out)
+        first = int(np.flatnonzero(np.abs(y) > 4000)[0])
+        delay = ab.pa.gdelay if ab.pa is not None else 0
+        lost[chain] = (first - delay) * 1000.0 / cs.FS    # ms of the burst not delivered
+    assert lost["legacy"] == pytest.approx(21.3, abs=0.1)
+    assert lost["rig"] == pytest.approx(21.3 - 10.6, abs=0.3)

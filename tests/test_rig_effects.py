@@ -396,3 +396,33 @@ def test_all_knobs_off_is_bitexact_baseline():
     for _ in range(20):
         ya, yb = feed(a, x), feed(b, x)
         assert np.array_equal(ya, yb)
+
+
+# ---------------------------------------------------------------- ALC onset timing
+@pytest.mark.parametrize("offset", [0, 256, 512, 900])
+def test_alc_sample_onset_reaches_a_burst_wherever_it_starts(offset):
+    """sample_onset=True: the overshoot starts at the burst's first sample. The
+    historical block-start timing gives a burst that begins part-way into a block
+    only the tail of the decay."""
+    fs, blk = 48000, 1024
+    db, tau_ms = 7.0, 2.0
+    x = np.zeros(blk * 12)
+    start = blk * 6 + offset
+    x[start:] = 5000.0
+    want = 10 ** (db / 20)
+
+    def head_gain(sample_onset):
+        alc = fxm.AlcOvershoot(fs, db, tau_ms, nch=1, sample_onset=sample_onset)
+        y = np.concatenate([alc.process(x[k:k + blk].copy()) for k in range(0, len(x), blk)])
+        return y[start] / x[start], y
+
+    g_new, y = head_gain(True)
+    assert g_new == pytest.approx(want, rel=1e-9), "full overshoot at the first sample"
+    tau = int(tau_ms * 1e-3 * fs)
+    assert y[start + tau] / 5000.0 == pytest.approx(1 + (want - 1) / np.e, rel=1e-3)
+    assert np.all(y[:start] == 0.0)
+    g_old, _ = head_gain(False)
+    if offset == 0:
+        assert g_old == pytest.approx(want, rel=1e-9)        # aligned: the two agree
+    else:
+        assert g_old < 1 + (want - 1) * 0.1, "block-start timing loses a late burst's head"

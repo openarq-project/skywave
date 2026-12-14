@@ -169,6 +169,17 @@ integer -- record the change in the changelog below.
         filter and the PA, where legacy measures before the filter.
     `txgain` likewise comes from a per-chain calibration file
     (sweep_runner.txgain_path). Append = no bump.
+  results-schema/1 + pa_in_dbfs/clip_frac (2026-12-14): two trailing columns --
+      * `pa_in_dbfs` -- under tx_chain=rig, 20*log10 of the RF envelope peak at the
+        PA INPUT over 32767 (cold-start blocks excluded). This is what the rig
+        calibration places on its target, and it is the per-row drive check:
+        the rig calibration point depends on the TX filter and ALC settings, the
+        calibration file is keyed by chain only, and `peak_dbfs` (the PA output)
+        reads 0.00 at any over-drive. "" for legacy rows.
+      * `clip_frac` -- channel_sim's clip_frac: the fraction of TX samples the PA
+        limited (legacy: samples over the clip level; rig: envelope samples over
+        VSAT). "" when the row has no stats.
+    Append = no bump.
 """
 import csv
 import json
@@ -194,6 +205,7 @@ COLUMNS = [
     "max_recovered_gap",
     "seed",
     "tx_chain",
+    "pa_in_dbfs", "clip_frac",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -219,6 +231,7 @@ COLUMN_TYPES = {
     "max_recovered_gap": float,
     "seed": int,
     "tx_chain": str,
+    "pa_in_dbfs": float, "clip_frac": float,
 }
 
 

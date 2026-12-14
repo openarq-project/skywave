@@ -226,7 +226,7 @@ PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 #   * SIM_PA_P=0 is a hard limit of the RF ENVELOPE at SIM_PA_VSAT; >0 is Rapp on the
 #     envelope (rig_effects.EnvelopePA). SIM_PA_VSAT is honoured in both cases
 #     (legacy ignores it when SIM_PA_P=0 and clips at the int16 rail).
-#   * the PA delays the signal 8.0 ms (two FIR Hilbert transformers; 5.3 ms with
+#   * the PA delays the signal 10.6 ms (two FIR Hilbert transformers; 5.3 ms with
 #     SIM_PA_SIDEBAND=fold). VOX keying follows the delayed signal; a PTT edge is
 #     not delayed, and the hang tail (SIM_HANG_MS) carries the burst's last samples.
 #   * the TX stats peak/robust_peak are the RF envelope peak at the PA output (the
@@ -1549,6 +1549,13 @@ class Link:
             stats["pa_in_robust_peak"] = int(self.pa_in_robust_peak
                                              if self.pa_in_robust_peak > 0
                                              else self.pa_in_peak)
+            # The same drive as a percentile of the active envelope (0.05 dB
+            # bins): the level it stays under 99.9 % / 99.99 % of the time. The
+            # peak above is ONE sample, so it varies run to run (0.4 dB std on a
+            # multicarrier waveform) and a hard-keyed burst's sub-millisecond
+            # edge spike sets it; these do neither. Reported, not yet used.
+            stats["pa_in_p999"] = round(self.pa.in_percentile(0.999, ACT_THRESH), 1)
+            stats["pa_in_p9999"] = round(self.pa.in_percentile(0.9999, ACT_THRESH), 1)
             if self.txdump is not None:
                 stats["txdump_clipped"] = int(self.txdump_clipped)
         if self.sigma_onset_blocks is not None:
@@ -2171,6 +2178,17 @@ def build_channel_effects():
         _order = ">".join((["bpf"] if rig_band is not None else [])
                           + (["alc"] if ALC_DB else []) + ["pa"])
         rig_desc += f" tx_chain=rig({_order}) pa={_pa.describe()}"
+        # The PA's analytic signal is accurate from 150 Hz up. Below that it turns
+        # back into a sample clipper (an over-driven 60 Hz tone shows a third
+        # harmonic at -22 dB; DC under a tone reads as extra envelope). The TX
+        # filter is what keeps such content away from it.
+        if rig_band is None or rig_band[0] < 150.0:
+            print("channel_sim: WARNING SIM_TX_CHAIN=rig with "
+                  + ("no TX rig filter" if rig_band is None
+                     else f"a TX rig filter reaching down to {rig_band[0]:g} Hz")
+                  + ": the envelope PA is accurate from 150 Hz up, and content "
+                  "below that (or DC) is distorted as if clipped per sample",
+                  file=sys.stderr, flush=True)
         # A PTT edge is not delayed but the signal is (the PA's Hilbert delay, plus
         # the filter's): the hang tail is what delivers a burst's last samples.
         # (VOX keys on the delayed signal itself, so it needs no such margin.)
@@ -2201,10 +2219,15 @@ def build_channel_effects():
             QRM_OCC, QRM_SWEEP, QRM_REPLAY)):
         from skywave import rig_effects as fxm
         if ALC_DB:
+            # Under rig the overshoot starts at the burst's first sample. The
+            # legacy chain keeps the historical block-start timing (a burst that
+            # begins part-way into a block gets only the tail of the decay), so
+            # its output does not move.
+            _alc_onset = TX_CHAIN == "rig"
             fx_ab.alc = fxm.AlcOvershoot(FS, ALC_DB, ALC_SETTLE_MS, nch=NCH,
-                                         rearm_s=_alc_rearm_s)
+                                         rearm_s=_alc_rearm_s, sample_onset=_alc_onset)
             fx_ba.alc = fxm.AlcOvershoot(FS, ALC_DB, ALC_SETTLE_MS, nch=NCH,
-                                         rearm_s=_alc_rearm_s)
+                                         rearm_s=_alc_rearm_s, sample_onset=_alc_onset)
             _tag = f"alc={ALC_PRESET}" if ALC_PRESET != "off" else "alc"
             fx_desc.append(f"{_tag}=+{ALC_DB:g}dB/{ALC_SETTLE_MS:g}ms"
                            + (f"/rearm{_alc_rearm_s:g}s" if _alc_rearm_s else ""))

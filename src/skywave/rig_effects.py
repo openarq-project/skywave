@@ -157,8 +157,17 @@ class AlcOvershoot:
     exponential time constant tau (settled by ~3*tau; measured range 2-30 ms)."""
 
     def __init__(self, fs, overshoot_db, settle_ms=10.0, nch=1,
-                 act_thresh=200.0, rearm_blocks=4, rearm_s=None):
+                 act_thresh=200.0, rearm_blocks=4, rearm_s=None, sample_onset=False):
         self.fs = fs
+        # sample_onset: start the decay at the burst's first sample instead of at
+        # the start of the block it arrives in. Without it (the historical
+        # behaviour, kept for the legacy chain so its output does not move) a
+        # burst that begins part-way into a block gets only the tail of the
+        # overshoot: with the 7 dB / 2 ms preset and 21 ms blocks, +5.9 dB when
+        # block-aligned, +0.6 dB a quarter of a block in, nothing from half a
+        # block (measured 2026-12-14). Since bursts are not block-aligned, that
+        # is most of the overshoot never reaching the PA.
+        self.sample_onset = bool(sample_onset)
         self.amp = 10.0 ** (float(overshoot_db) / 20.0) - 1.0
         self.tau = max(1.0, float(settle_ms) * 1e-3 * fs)   # samples
         self.nch = nch
@@ -181,15 +190,20 @@ class AlcOvershoot:
         if rms > self.thresh:
             rearmed = (self.idle_samp >= self.rearm_samp if self.rearm_samp > 0
                        else self.idle >= self.rearm)
+            k0 = 0
             if rearmed:
                 self.burst_t = 0                 # fresh burst: overshoot fires
+                if self.sample_onset:            # ...from its first sample
+                    hot = np.flatnonzero(np.abs(w[0::self.nch]) > self.thresh)
+                    k0 = int(hot[0]) if hot.size else 0
             self.idle = 0
             self.idle_samp = 0
             if self.burst_t < 8.0 * self.tau and self.amp != 0.0:
-                t = self.burst_t + np.arange(frames, dtype=np.float64)
-                g = 1.0 + self.amp * np.exp(-t / self.tau)
+                t = self.burst_t + np.arange(frames - k0, dtype=np.float64)
+                g = np.ones(frames)
+                g[k0:] = 1.0 + self.amp * np.exp(-t / self.tau)
                 w *= np.repeat(g, self.nch)
-            self.burst_t += frames
+            self.burst_t += frames - k0
         else:
             self.idle += 1
             self.idle_samp += frames
@@ -246,7 +260,8 @@ class EnvelopePA:
     (2f1-f2, 3f1-2f2, ...) are real; this stage makes those and nothing else.
     AM/PM is not modelled (the same acknowledged gap as the ALC).
 
-    The output is delayed by `gdelay` samples (5.3 ms at the default length).
+    The output is delayed by `gdelay` samples (10.6 ms with the default
+    sideband=True, 5.3 ms without).
     Far below VSAT the stage is a pure delay: with the hard limit the output is
     the delayed input bit for bit.
 
@@ -261,15 +276,18 @@ class EnvelopePA:
     (Rapp) to 0.2-0.7 dB (hard) for a 500-2500 Hz one, so it is a bias that
     depends on the waveform under test. With sideband=True
     the compression term d = z (1 - g) is projected onto positive frequencies
-    by a second, shorter Hilbert (`taps2`) and subtracted from the delayed
-    input:
+    by a second Hilbert (`taps2`) and subtracted from the delayed input:
 
         y[n] = x[n - D1 - D2] - (Re d[n - D2] - H2[Im d][n]) / 2
 
     Only d passes through the second transformer, so the linear signal is still
-    an exact delay and the extra error is confined to distortion products
-    within ~fs/taps2 of the carrier. sideband=False is the plain Re{z g}
-    (codec2 `ch --clip` and hfchan's AnalyticClip do this).
+    an exact delay. The second transformer is the same length as the first. A
+    shorter one (255 taps at 48 kHz, 2.6 ms less delay) was tried first and is
+    not good enough at the band edge: distortion landing in 150-175 Hz read
+    0.7-0.9 dB low and in 175-200 Hz 0.5-0.6 dB low, against under 0.02 dB
+    everywhere at full length (measured 2026-12-14, independent review).
+    sideband=False is the plain Re{z g} (codec2 `ch --clip` and hfchan's
+    AnalyticClip do this).
 
     Counters (cumulative): `nover` = samples whose input envelope exceeded VSAT.
     Per block: `blk_env_peak` = peak of the PA's output RF envelope |z| g, the
@@ -290,7 +308,7 @@ class EnvelopePA:
         self.sideband = bool(sideband)
         self.gdelay2 = 0
         if self.sideband:
-            self.h2, self.gdelay2 = _kaiser_hilbert(taps2 or envelope_pa_taps(fs, 255))
+            self.h2, self.gdelay2 = _kaiser_hilbert(taps2 or len(self.h))
             n2 = len(self.h2)
             self.hist_di = np.zeros(n2, dtype=np.float64)   # Im d, the H2 input
             self.hist_dr = np.zeros(n2, dtype=np.float64)   # Re d, delayed by D2
@@ -299,10 +317,29 @@ class EnvelopePA:
         self.nover = 0
         self.blk_env_peak = 0.0
         self.blk_in_peak = 0.0
+        # Input-envelope histogram, 0.05 dB bins from -70 to +30 dB re VSAT, for
+        # in_percentile(). Counts every sample; the percentile is taken over the
+        # samples above a floor, so it does not move with the transmit duty.
+        self._hbins = np.zeros(2001, dtype=np.int64)
 
     @property
     def delay_ms(self):
         return 1000.0 * self.gdelay / self.fs
+
+    def in_percentile(self, q, floor=200.0):
+        """The level the INPUT envelope stays under for a fraction `q` of the
+        time it is above `floor` (the same activity gate as the TX stats), to
+        0.05 dB. 0.0 with no active samples. A drive statistic that, unlike the
+        single largest sample, does not hang on one sub-millisecond transient
+        and repeats from run to run."""
+        lo = int(np.clip(np.ceil((20.0 * np.log10(max(floor, 1e-9) / self.vsat)
+                                  + 70.0) * 20.0), 0, 2000))
+        h = self._hbins[lo:]
+        total = int(h.sum())
+        if total == 0:
+            return 0.0
+        k = int(np.searchsorted(np.cumsum(h), q * total))
+        return self.vsat * 10.0 ** (((min(k, len(h) - 1) + lo) / 20.0 - 70.0) / 20.0)
 
     def describe(self):
         kind = f"rapp(p={self.p:g})" if self.p > 0 else "hard"
@@ -330,6 +367,10 @@ class EnvelopePA:
             g = np.where(over, self.vsat / np.maximum(mag, 1e-9), 1.0)
         self.blk_env_peak = float((mag * g).max()) if n else 0.0
         self.blk_in_peak = float(mag.max()) if n else 0.0
+        if n:
+            idx = np.clip(np.rint((20.0 * np.log10(np.maximum(mag, 1e-9) / self.vsat)
+                                   + 70.0) * 20.0), 0, 2000).astype(np.int64)
+            self._hbins += np.bincount(idx, minlength=2001)
         if not self.sideband:
             return re * g
         c = 1.0 - g                              # compression: exactly 0 where linear

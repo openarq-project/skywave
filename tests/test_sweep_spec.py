@@ -893,3 +893,23 @@ def test_uncalibrated_warning_is_printed_once(tmp_path, monkeypatch, capsys):
     spec = _write_spec(tmp_path, [{"sigma": 0, "payload": 512, "reps": 1}])
     _run_main(monkeypatch, spec, str(tmp_path / "o.csv"))
     assert capsys.readouterr().out.count("WARNING (SKYW_ALLOW_UNCALIBRATED=1)") == 1
+
+
+def test_drive_columns_from_stats():
+    assert sweep_runner.drive_cols({}) == {"pa_in_dbfs": "", "clip_frac": ""}
+    assert sweep_runner.drive_cols({"clip_frac": 0.0123456, "robust_peak": 30000}) == \
+        {"pa_in_dbfs": "", "clip_frac": 0.0123}
+    d = sweep_runner.drive_cols({"tx_chain": "rig", "pa_in_robust_peak": 36768,
+                                 "robust_peak": 32767, "clip_frac": 0.2})
+    assert d == {"pa_in_dbfs": 1.0, "clip_frac": 0.2}     # 1 dB over: visible per row
+
+
+def test_calibration_never_reads_a_previous_runs_stats(tmp_path, monkeypatch):
+    """A run that writes no stats must fail, not reuse last time's peak."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {})          # this run writes nothing
+    stale = tmp_path / "logs" / "calib_loopback_0.11"
+    stale.write_text(json.dumps({"robust_peak": 17232}))
+    assert sweep_runner.calibrate_pep("loopback") == 1
+    assert not (tmp_path / "results").exists()

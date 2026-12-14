@@ -51,7 +51,11 @@ def sock_dir():
 def _host_and_env_isolation(monkeypatch):
     """Two things no test may do to the machine or to the next test.
 
-    1. Kill other people's processes. sweep_runner.between_cell_cleanup() runs
+    1. Kill other people's processes, by the one route the suite was found to
+       take. (This empties the RUNNER's pattern list only. The adapters' own
+       preclean/teardown pattern kills are not blocked here: no test in this
+       suite reaches them on a box without the modems, and the hardware tests
+       that do may need them to clean up.) sweep_runner.between_cell_cleanup() runs
        `pkill -9 -f` for each of KILL_PATS ("the sim's script name", arecord and
        aplay on plughw). A test that drives sweep_runner.main() for real therefore
        SIGKILLed every matching process on the host: a live campaign's channel

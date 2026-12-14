@@ -378,6 +378,11 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         watt = cond.get("watterson", "off")
         label = f"sigma={sigma} fade={watt}"
         stats = os.path.join(LOGDIR, f"calib_{modem}_{i}")
+        for sfx in (".11", ".22"):                 # never read a previous run's peak
+            try:
+                os.remove(stats + sfx)
+            except OSError:
+                pass
         env = dict(os.environ, SIGMA=str(sigma), TXGAIN="1.0", NP_STATS=stats,
                    SIM_WATTERSON=watt)
         env.setdefault("SIM_HALF_DUPLEX", "1")
@@ -741,6 +746,20 @@ def peak_cols(stats):
     papr = stats.get("papr_db", "")
     return {"peak_dbfs": round(20 * math.log10(rp / 32767.0), 2) if rp > 0 else "",
             "papr_db": round(float(papr), 2) if str(papr) != "" else ""}
+
+
+def drive_cols(stats):
+    """Per-row check of the drive under SIM_TX_CHAIN=rig (see results_schema).
+
+    pa_in_dbfs is the envelope peak going INTO the PA: the quantity the rig
+    calibration put on its target, so a row whose TX filter, ALC or gain differs
+    from the calibration run's shows it here. peak_dbfs cannot: it is the PA
+    output and reads 0.00 at any over-drive. clip_frac says how much of the time
+    the PA was limiting (both chains write it). Blank when the stats lack them."""
+    pin = float(stats.get("pa_in_robust_peak", 0) or 0)
+    cf = stats.get("clip_frac", "")
+    return {"pa_in_dbfs": round(20 * math.log10(pin / 32767.0), 2) if pin > 0 else "",
+            "clip_frac": float(f"{float(cf):.3g}") if str(cf) != "" else ""}
 
 
 def calib_peak(stats):
@@ -1148,7 +1167,8 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
            # Which transmit chain ran (SIM_TX_CHAIN). rig_gen does not separate
            # them, and peak_dbfs/papr_db/act_rms/snr3k are measured at different
            # points under each -- see the results_schema changelog.
-           "tx_chain": tx_chain_col(stats)}
+           "tx_chain": tx_chain_col(stats),
+           **drive_cols(stats)}
     writer.writerow(row); fcsv.flush()
     lbl = f" [{label}]" if label else ""
     print(f"[{modem}]{lbl} s={sigma}({row['snr3k']}dB) {watt} p={payload} r{rep}: "

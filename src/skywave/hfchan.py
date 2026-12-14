@@ -52,15 +52,15 @@ real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
     gain -> TX SSB filter -> ALC -> PA on the RF envelope -> stats -> channel
 
   --tx-ssbfilt LO,HI|off  the exciter's sideband filter [150,2900: the data passband]
-  --alc DB[,MS] | modern | legacy   burst-onset ALC overshoot (rig_effects.AlcOvershoot)
+  --tx-alc DB[,MS] | modern | legacy   burst-onset ALC overshoot (rig_effects.AlcOvershoot)
   --pa-rapp P[,VSAT]      now Rapp on the ENVELOPE (rig_effects.EnvelopePA)
   --clip C                now the PA's hard envelope limit at C (give one or the other;
                           neither = a hard limit at full scale, 32767)
-  --pa-sideband ssb|fold  ssb (default) hands on only the wanted sideband of the PA's
+  --tx-sideband ssb|fold  ssb (default) hands on only the wanted sideband of the PA's
                           distortion; fold is the plain real part, as `ch --clip` does
 Under rig the stats are taken at the PA output: `peak` is the RF envelope peak (the
 PEP, bounded by the PA ceiling), `clipped` counts envelope samples over it, and SNR3k
-is post-TX-filter, the power that leaves the rig. The PA delays the signal 8 ms
+is post-TX-filter, the power that leaves the rig. The PA delays the signal 10.6 ms
 (5.3 ms with fold); like the other Hilbert stages here it does not lengthen the
 output, so leave that much silence after a burst. The output file is int16 with no
 receive pad, and the wanted-sideband audio of an overdriven PA can exceed the PA's
@@ -86,7 +86,7 @@ except ImportError:                                    # pragma: no cover
 # codec2 ch preset -> (delay_ms, doppler_hz), from ch.c MPG/MPP/MPD_DELAY_MS + help text.
 CH_PRESETS = {"mpg": (0.5, 0.1), "mpp": (2.0, 1.0), "mpd": (4.0, 2.0)}
 
-# --alc presets: (overshoot dB, settle ms, re-arm s). The literature pair is
+# --tx-alc presets: (overshoot dB, settle ms, re-arm s). The literature pair is
 # channel_sim's SIM_ALC_PRESET table; a raw DB[,MS] re-arms after 85 ms of silence,
 # which is channel_sim's raw-knob cadence (4 blocks of 1024 at 48 kHz) expressed
 # in seconds so it does not change with --block or --Fs.
@@ -222,9 +222,12 @@ def build_parser():
                         "or rig (TX filter -> ALC -> PA on the RF envelope)")
     p.add_argument("--tx-ssbfilt", default=None, metavar="LO,HI|off",
                    help="rig: transmit SSB filter band Hz (default 150,2900)")
-    p.add_argument("--alc", default=None, metavar="DB[,MS]|modern|legacy",
+    # The rig-chain flags all start --tx-, so they cannot make an abbreviation of
+    # an older flag ambiguous (--pa for --pa-rapp, --a for --agc still work).
+    p.add_argument("--tx-alc", dest="alc", default=None, metavar="DB[,MS]|modern|legacy",
                    help="rig: burst-onset ALC overshoot ahead of the PA")
-    p.add_argument("--pa-sideband", default=None, choices=("ssb", "fold"),
+    p.add_argument("--tx-sideband", dest="pa_sideband", default=None,
+                   choices=("ssb", "fold"),
                    help="rig: PA audio output, wanted sideband only (ssb, default) "
                         "or the folded real part")
     p.add_argument("--agc", nargs="?", const="data", default=None, metavar="data|voice",
@@ -286,15 +289,19 @@ def main(argv=None):
     if a.tx_chain not in ("legacy", "rig"):
         sys.exit(f"hfchan: unknown transmit chain '{a.tx_chain}' (profile [tx] chain "
                  "or --tx-chain: use legacy or rig)")
-    # A rig profile run with --tx-chain legacy: its alc belongs to the chain that
-    # was overridden, so it goes with it (an --alc typed on the command line is
-    # still refused below).
-    given = sys.argv[1:] if argv is None else [str(v) for v in argv]
-    # (argparse also accepts the unambiguous abbreviation --al)
-    typed_alc = any(len(k) >= 4 and "--alc".startswith(k)
-                    for k in (v.split("=", 1)[0] for v in given))
-    if a.tx_chain != "rig" and "alc" in from_profile and not typed_alc:
-        a.alc = None
+    # A rig profile run with --tx-chain legacy: its ALC and TX filter belong to
+    # the chain that was overridden, so they go with it (the same flags typed on
+    # the command line are still refused below).
+    given = [v.split("=", 1)[0] for v in
+             (sys.argv[1:] if argv is None else [str(v) for v in argv])]
+
+    def typed(flag, shortest):                 # argparse accepts unique abbreviations
+        return any(len(k) >= len(shortest) and flag.startswith(k) for k in given)
+    if a.tx_chain != "rig":
+        if "alc" in from_profile and not typed("--tx-alc", "--tx-a"):
+            a.alc = None
+        if "tx_ssbfilt" in from_profile and not typed("--tx-ssbfilt", "--tx-ss"):
+            a.tx_ssbfilt = None
     Fs = a.Fs
     rng = np.random.default_rng(a.seed)
 
@@ -316,8 +323,8 @@ def main(argv=None):
     # ---- build the stage chain (each stage: real block -> real block) ----
     rig = a.tx_chain == "rig"
     if not rig:
-        for flag, val in (("--tx-ssbfilt", a.tx_ssbfilt), ("--alc", a.alc),
-                          ("--pa-sideband", a.pa_sideband)):
+        for flag, val in (("--tx-ssbfilt", a.tx_ssbfilt), ("--tx-alc", a.alc),
+                          ("--tx-sideband", a.pa_sideband)):
             if val is not None:
                 sys.exit(f"hfchan: {flag} is part of the rig transmit chain — "
                          "add --tx-chain rig")
@@ -470,10 +477,10 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat):
             try:
                 db, ms = _pair(name)
             except ValueError:
-                sys.exit(f"hfchan: --alc wants DB[,MS] or one of "
+                sys.exit(f"hfchan: --tx-alc wants DB[,MS] or one of "
                          f"{', '.join(ALC_PRESETS)} (got '{a.alc}')")
             ms, rearm = (10.0 if ms is None else ms), None
-        alc_stage = AlcOvershoot(Fs, db, ms, nch=1,
+        alc_stage = AlcOvershoot(Fs, db, ms, nch=1, sample_onset=True,
                                  rearm_s=rearm if rearm else ALC_RAW_REARM_S)
     if pa_p is not None and a.clip != 32767.0:
         sys.exit("hfchan: under --tx-chain rig give --pa-rapp (Rapp) OR --clip (hard "

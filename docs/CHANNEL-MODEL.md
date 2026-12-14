@@ -272,6 +272,9 @@ output, after the filter, which is the PEP that leaves the transmitter. The
 two give different numbers for the same modem, so a drive calibrated under
 one chain is not a calibration for the other; `skywave-sweep
 --calibrate-pep` keeps a separate file per chain (see the equal-PEP doc).
+Under `rig` the statistics also record the envelope peak at the PA input,
+which is what the calibration scales: the output peak is capped at VSAT and
+cannot say how far over a modem is.
 
 ### 6.2 ALC overshoot
 
@@ -357,9 +360,19 @@ The product z g(|z|) is not itself an analytic signal. Difference products
 that land below the suppressed carrier (2f1-f2 is negative whenever f2 > 2
 f1) are splatter in the opposite sideband: real, transmitted, and rejected
 by the far receiver's sideband filter. Taking the plain real part folds
-them back into the passband, which overstates in-band distortion power by
-0.5 to 1.0 dB for a 150-2900 Hz signal but only 0.13 dB for a 500-2500 Hz
-one, so the bias depends on the waveform under test. The stage therefore
+them back into the passband, which overstates in-band distortion power.
+By how much depends on the waveform's bandwidth, the curve, and the backoff
+(measured on noise-like signals, four seeds each):
+
+| Signal band | Curve | 3 dB backoff | 5 dB | 8 dB |
+|---|---|---|---|---|
+| 150-2900 Hz | hard | +0.8 dB | +0.9 dB | +1.1 to +1.4 dB |
+| 150-2900 Hz | Rapp p=2 | +0.7 dB | +0.7 dB | +0.7 dB |
+| 500-2500 Hz | hard | +0.2 dB | +0.2 to +0.3 dB | +0.4 to +0.7 dB |
+| 500-2500 Hz | Rapp p=2 | +0.1 dB | +0.1 dB | +0.1 dB |
+
+A wide waveform is charged more than a narrow one, so the fold is a bias
+between the things being compared, not a constant. The stage therefore
 hands on only the wanted sideband of the PA's distortion
 (`SIM_PA_SIDEBAND=ssb`, the default). `SIM_PA_SIDEBAND=fold` gives the
 plain real part, for comparison with instruments that fold (codec2 `ch
@@ -377,6 +390,16 @@ Two consequences of working on the envelope, both easy to trip over:
 - The peak that matters for PEP is the RF envelope peak, which the stage
   reports directly. Under `rig` the TX statistics use it, and clip fraction
   counts envelope samples over VSAT.
+- A burst that starts or stops abruptly has an envelope spike at its edge,
+  as it does on a real SSB transmitter: the envelope of a step is not the
+  step. Measured through the default filter, a single tone keyed on at full
+  amplitude peaks 0.4 to 3.5 dB above its steady level at the edge,
+  depending on its frequency and starting phase; a 16-carrier burst shows
+  no edge excess over its own mid-burst peaks. Under `rig` that spike is
+  part of the modem's PEP, so a hard-keyed constant-envelope modem
+  calibrates to a lower drive than under `legacy`, by up to that amount.
+  That is the realistic result, and it is a difference between modems that
+  the legacy chain does not show.
 
 Delay. The analytic signal comes from an FIR Hilbert transformer whose
 length sets how close to DC it stays accurate. The data passband starts at
@@ -441,7 +464,9 @@ should be read under `rig`.
 
 `rig` is refused together with the FM port (which owns the TX filter slot
 and has its own limiter) and with the App E compliance mode (which has no
-radio filters). With the passband filter turned off it runs as ALC then PA.
+radio filters), and it requires 0 < `SIM_PA_VSAT` <= 32767: full scale is
+the PEP reference the receive pad and the interference budget are sized
+against. With the passband filter turned off it runs as ALC then PA.
 The run banner, the per-direction statistics file, and the `tx_chain`
 corpus column all record which chain ran.
 

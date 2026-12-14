@@ -58,14 +58,26 @@ the PEP the transmitter emits. The same modem therefore calibrates to a differen
     SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep <modem>
 
 `sweep_runner` reads the file for the chain each cell runs, including a cell that
-selects the chain through its spec `env` or a profile. A `rig` cell with no `rig`
-calibration stops with an error; it never falls back to the legacy gain. Each
-corpus row records its chain in the `tx_chain` column.
+selects the chain through its spec `env` or a profile. A spec that uses `rig`
+anywhere with no `rig` calibration stops at load, before any cell runs; the runner
+never substitutes the legacy gain. Each corpus row records its chain in the
+`tx_chain` column.
 
-With the default PA ceiling (`SIM_PA_VSAT=32767`) and the default target of -1 dBFS,
-a calibrated modem's peaks sit 1 dB under the PA's ceiling. That is a hard limit by
-default, so the PA is transparent at the calibrated drive; with a Rapp curve
-(`SIM_PA_P=2`) the same drive is already about 1 dB into compression at the peaks.
+The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
+itself (a launcher that reads the calibration file and exports it, or a deliberate
+drive), then under `rig` it must also set `SKYW_TXGAIN_CHAIN=rig` to say the number
+is meant for that chain. Without it the run stops, because the likeliest cause is a
+launcher still exporting the legacy file's gain.
+
+Under `rig` the calibration scales the envelope peak at the PA **input**
+(`pa_in_robust_peak` in the statistics), not the output peak. The output is capped
+at the PA ceiling, so it reads as exactly full scale for any modem that already
+reaches the ceiling at `TXGAIN=1.0`, however far over it is. With the default PA (a
+hard limit at `SIM_PA_VSAT=32767`) and the default target of -1 dBFS, a calibrated
+modem's envelope peaks then sit 1 dB under the ceiling and the PA is transparent at
+the calibrated drive. With a Rapp curve (`SIM_PA_P=2`) the same drive is about 1 dB
+into compression at the peaks, so the emitted peak is about 2 dB under the ceiling;
+equal drive into the PA, not equal emitted PEP, is what the calibration then gives.
 
 ## Scope: which modes it measures
 

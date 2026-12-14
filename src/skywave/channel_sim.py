@@ -247,7 +247,7 @@ if TX_CHAIN not in TX_CHAINS:
 #                  sideband: transmitted, but rejected by the far receiver.
 #   fold           the plain real part Re{z g}, which folds those products back
 #                  into the passband (codec2 `ch --clip` does this). It overstates
-#                  in-band distortion by 0.1-1.0 dB, more for a wider waveform;
+#                  in-band distortion by 0.1-1.4 dB, more for a wider waveform;
 #                  kept for comparison with instruments that fold.
 PA_SIDEBANDS = ("ssb", "fold")
 PA_SIDEBAND = os.environ.get("SIM_PA_SIDEBAND", "").strip().lower()

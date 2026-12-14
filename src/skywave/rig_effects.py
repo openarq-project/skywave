@@ -255,10 +255,11 @@ class EnvelopePA:
     (2f1-f2 < 0 whenever f2 > 2 f1) are real RF splatter in the OPPOSITE
     sideband, which the far receiver's sideband filter rejects. Taking a plain
     real part folds them back onto positive audio frequencies, inside the
-    passband. Measured 2026-12-14 (band-limited noise, Rapp p=2 and hard limit,
-    3-8 dB input backoff): the fold overstates the in-band distortion power by
-    0.5-1.0 dB for a 150-2900 Hz signal but only 0.13 dB for a 500-2500 Hz one,
-    so it is a bias that depends on the waveform under test. With sideband=True
+    passband. Measured 2026-12-14 (band-limited noise, four seeds, 3-8 dB input
+    backoff): the fold overstates the in-band distortion power by 0.7 dB (Rapp
+    p=2) to 0.8-1.4 dB (hard limit) for a 150-2900 Hz signal, but by 0.1 dB
+    (Rapp) to 0.2-0.7 dB (hard) for a 500-2500 Hz one, so it is a bias that
+    depends on the waveform under test. With sideband=True
     the compression term d = z (1 - g) is projected onto positive frequencies
     by a second, shorter Hilbert (`taps2`) and subtracted from the delayed
     input:

@@ -26,6 +26,7 @@ DROP-IN COMPATIBILITY with codec2 `ch` (verified against the ch binary):
 
 SKYWAVE EXTRAS (opt-in; off by default so the baseline is a plain AWGN/fade pipe):
   --pa-rapp P[,VSAT]     Rapp soft-PA (AM/AM), same formula as channel_sim tx_shape
+  --tx-chain rig         the transmit chain of a real SSB rig (see TX CHAIN below)
   --agc[=data|voice]     receiver AGC burst-head gain error (rig_effects.RxAgc)
   --impulsive-vd DB[,K]  P.372 Vd-calibrated non-Gaussian noise (rig_effects.ImpulsiveNoise)
   --qrm-occ OCC[,INR]    in-channel CW-Morse QRM (rig_effects.QrmGenerator)
@@ -41,6 +42,31 @@ and PRE-SSB (ch's convention), so the number is defined by --No and the input le
 alone. The SSB stage is a Butterworth bandpass (matches channel_sim's RigBPF), not
 ch's exact FIR; use --ssbfilt 0 for a filter-free A/B against ch.
 
+TX CHAIN. By default (`--tx-chain legacy`) the transmit side is gain, then
+--pa-rapp applied to each audio SAMPLE or --clip applied to the analytic magnitude,
+with no transmit filter and no ALC (--ssbfilt is the RECEIVE filter). That is the
+codec2 `ch` shape, and a memoryless curve on audio samples makes in-band harmonics
+(3f, 2f1+f2) an RF power amplifier cannot make. `--tx-chain rig` is the order of a
+real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
+
+    gain -> TX SSB filter -> ALC -> PA on the RF envelope -> stats -> channel
+
+  --tx-ssbfilt LO,HI|off  the exciter's sideband filter [150,2900: the data passband]
+  --alc DB[,MS] | modern | legacy   burst-onset ALC overshoot (rig_effects.AlcOvershoot)
+  --pa-rapp P[,VSAT]      now Rapp on the ENVELOPE (rig_effects.EnvelopePA)
+  --clip C                now the PA's hard envelope limit at C (give one or the other;
+                          neither = a hard limit at full scale, 32767)
+  --pa-sideband ssb|fold  ssb (default) hands on only the wanted sideband of the PA's
+                          distortion; fold is the plain real part, as `ch --clip` does
+Under rig the stats are taken at the PA output: `peak` is the RF envelope peak (the
+PEP, bounded by the PA ceiling), `clipped` counts envelope samples over it, and SNR3k
+is post-TX-filter, the power that leaves the rig. The PA delays the signal 8 ms
+(5.3 ms with fold); like the other Hilbert stages here it does not lengthen the
+output, so leave that much silence after a burst. The output file is int16 with no
+receive pad, and the wanted-sideband audio of an overdriven PA can exceed the PA's
+own ceiling by a dB or two, so put the ceiling below full scale (--pa-rapp 2,16000)
+when driving into it; OutClipped reports any output sample that hit the rail.
+
   echo 'quick pipe:'   modem_tx | hfchan --No -20 --mpp | modem_rx
 """
 import argparse
@@ -49,7 +75,8 @@ import sys
 import numpy as np
 
 from skywave import watterson
-from skywave.rig_effects import ImpulsiveNoise, QrmGenerator, RxAgc, _hilbert_fir
+from skywave.rig_effects import (AlcOvershoot, EnvelopePA, ImpulsiveNoise,
+                                 QrmGenerator, RxAgc, _hilbert_fir)
 
 try:
     from scipy.signal import butter, sosfilt
@@ -58,6 +85,14 @@ except ImportError:                                    # pragma: no cover
 
 # codec2 ch preset -> (delay_ms, doppler_hz), from ch.c MPG/MPP/MPD_DELAY_MS + help text.
 CH_PRESETS = {"mpg": (0.5, 0.1), "mpp": (2.0, 1.0), "mpd": (4.0, 2.0)}
+
+# --alc presets: (overshoot dB, settle ms, re-arm s). The literature pair is
+# channel_sim's SIM_ALC_PRESET table; a raw DB[,MS] re-arms after 85 ms of silence,
+# which is channel_sim's raw-knob cadence (4 blocks of 1024 at 48 kHz) expressed
+# in seconds so it does not change with --block or --Fs.
+ALC_PRESETS = {"modern": (0.8, 25.0, None), "legacy": (7.0, 2.0, 5.0)}
+ALC_RAW_REARM_S = 4 * 1024 / 48000.0
+TX_SSB_DEFAULT = (150.0, 2900.0)
 
 # ITU-R P.372 Part-6 median man-made noise: Fam(dB) = c - d*log10(f_MHz). Same table
 # and quiet-rural@7MHz anchor as channel_sim (--No sets the quiet anchor; a busier
@@ -182,6 +217,16 @@ def build_parser():
     p.add_argument("--seed", type=int, default=1234, help="RNG seed (deterministic)")
     p.add_argument("--dur", type=float, default=1200.0, help="fade pre-gen seconds (wraps after)")
     p.add_argument("--pa-rapp", default=None, metavar="P[,VSAT]", help="Rapp soft-PA")
+    p.add_argument("--tx-chain", default="legacy", choices=("legacy", "rig"),
+                   help="transmit chain: legacy (PA on audio samples, no TX filter) "
+                        "or rig (TX filter -> ALC -> PA on the RF envelope)")
+    p.add_argument("--tx-ssbfilt", default=None, metavar="LO,HI|off",
+                   help="rig: transmit SSB filter band Hz (default 150,2900)")
+    p.add_argument("--alc", default=None, metavar="DB[,MS]|modern|legacy",
+                   help="rig: burst-onset ALC overshoot ahead of the PA")
+    p.add_argument("--pa-sideband", default=None, choices=("ssb", "fold"),
+                   help="rig: PA audio output, wanted sideband only (ssb, default) "
+                        "or the folded real part")
     p.add_argument("--agc", nargs="?", const="data", default=None, metavar="data|voice",
                    help="receiver AGC (burst-head gain error)")
     p.add_argument("--impulsive-vd", default=None, metavar="DB[,K]",
@@ -254,12 +299,23 @@ def main(argv=None):
         noise_std *= 10.0 ** (p372_fam_delta(a.noise_env, a.band_mhz) / 20.0)
 
     # ---- build the stage chain (each stage: real block -> real block) ----
-    clip_stage = AnalyticClip(Fs, a.clip) if a.clip < 32767.0 else None
+    rig = a.tx_chain == "rig"
+    if not rig:
+        for flag, val in (("--tx-ssbfilt", a.tx_ssbfilt), ("--alc", a.alc),
+                          ("--pa-sideband", a.pa_sideband)):
+            if val is not None:
+                sys.exit(f"hfchan: {flag} is part of the rig transmit chain — "
+                         "add --tx-chain rig")
+    clip_stage = AnalyticClip(Fs, a.clip) if a.clip < 32767.0 and not rig else None
     if a.pa_rapp is not None:
         pa_p, pa_vsat = _pair(a.pa_rapp)
         pa_vsat = pa_vsat if pa_vsat is not None else 32767.0
     else:
         pa_p = None
+    tx_ssb = alc_stage = env_pa = None
+    if rig:
+        tx_ssb, alc_stage, env_pa = _build_rig_tx(a, Fs, pa_p,
+                                                  pa_vsat if pa_p is not None else None)
     foff_stage = FreqShift(Fs, a.freq) if a.freq else None
     fade = resolve_fade(a)
     fade_stage = (watterson.WattersonChannel(Fs, fade[0], fade[1], a.dur, a.seed)
@@ -303,7 +359,14 @@ def main(argv=None):
 
         # --- TX shaping: gain -> (Rapp PA | analytic clip) ---
         w = block * a.gain
-        if pa_p is not None:                           # Rapp soft-PA (channel_sim formula)
+        if rig:                                        # gain -> TX filter -> ALC -> envelope PA
+            if tx_ssb is not None:
+                w = tx_ssb.process(w)
+            if alc_stage is not None:
+                w = alc_stage.process(w)
+            w = env_pa.process(w)
+            nclipped = env_pa.nover
+        elif pa_p is not None:                         # Rapp soft-PA (channel_sim formula)
             ax = np.abs(w) / pa_vsat
             nclipped += int(np.count_nonzero(ax > 1.0))
             w = w / np.power(1.0 + np.power(ax, 2.0 * pa_p), 1.0 / (2.0 * pa_p))
@@ -314,7 +377,9 @@ def main(argv=None):
         za = env_meter.mag(w)
         tx_pwr += float(np.dot(za, za))
         if nsamples > 255:                             # skip HT priming, like ch
-            peak = max(peak, float(za.max()))
+            # rig: the PA's own RF envelope peak (the PEP). The audio here is only
+            # the wanted sideband of it, whose envelope is a different quantity.
+            peak = max(peak, env_pa.blk_env_peak if rig else float(za.max()))
 
         # --- channel: freq shift -> fade ---
         if foff_stage is not None:
@@ -356,7 +421,53 @@ def main(argv=None):
     if not a.quiet and nsamples:
         _print_stats(sys.stderr, a, Fs, nsamples, tx_pwr, noise_pwr, peak,
                      nclipped, noutclipped)
+        if rig:                                        # an extra line; ch's four are unchanged
+            band = (f"{tx_ssb.band[0]:g}-{tx_ssb.band[1]:g}" if tx_ssb is not None
+                    else "off")
+            alc = a.alc if alc_stage is not None else "off"
+            print(f"hfchan: tx_chain: rig  tx_ssbfilt: {band}  alc: {alc}  "
+                  f"pa: {env_pa.describe()}", file=sys.stderr)
     return 0
+
+
+def _build_rig_tx(a, Fs, pa_p, pa_vsat):
+    """The --tx-chain rig stages: (TX SSB filter | None, ALC | None, EnvelopePA)."""
+    spec = (a.tx_ssbfilt or "").strip().lower()
+    if spec in ("off", "0"):
+        tx_ssb = None
+    else:
+        try:
+            lo, hi = (TX_SSB_DEFAULT if not spec
+                      else tuple(float(v) for v in spec.split(",")))
+        except ValueError:
+            sys.exit(f"hfchan: --tx-ssbfilt wants LO,HI in Hz or 'off' (got '{a.tx_ssbfilt}')")
+        if not 0.0 < lo < hi < Fs / 2.0:
+            sys.exit(f"hfchan: --tx-ssbfilt {lo:g},{hi:g} must satisfy 0 < LO < HI < "
+                     f"Fs/2 ({Fs / 2:g})")
+        tx_ssb = SsbFilter(Fs, lo, hi)
+        tx_ssb.band = (lo, hi)
+    alc_stage = None
+    if a.alc is not None:
+        name = str(a.alc).strip().lower()
+        if name in ALC_PRESETS:
+            db, ms, rearm = ALC_PRESETS[name]
+        else:
+            try:
+                db, ms = _pair(name)
+            except ValueError:
+                sys.exit(f"hfchan: --alc wants DB[,MS] or one of "
+                         f"{', '.join(ALC_PRESETS)} (got '{a.alc}')")
+            ms, rearm = (10.0 if ms is None else ms), None
+        alc_stage = AlcOvershoot(Fs, db, ms, nch=1,
+                                 rearm_s=rearm if rearm else ALC_RAW_REARM_S)
+    if pa_p is not None and a.clip < 32767.0:
+        sys.exit("hfchan: under --tx-chain rig give --pa-rapp (Rapp) OR --clip (hard "
+                 "limit) for the PA, not both")
+    if pa_p is not None:
+        vsat, p = pa_vsat, pa_p
+    else:
+        vsat, p = min(a.clip, 32767.0), 0.0
+    return tx_ssb, alc_stage, EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold")
 
 
 class _Envelope:

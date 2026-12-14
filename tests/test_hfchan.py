@@ -174,3 +174,151 @@ def test_cross_check_snr3k_vs_ch_binary(tmp_path, nodb):
     hf_snr = _snr3k(_run(inp, outp, "--No", nodb, "--ssbfilt", 0, "--seed", 7))
     assert ch_snr is not None and hf_snr is not None
     assert hf_snr == pytest.approx(ch_snr, abs=0.1)
+
+
+# ---------------------------------------------------------------------------
+# --tx-chain: the legacy pins, and the rig-order transmit chain (2026-12-14)
+# ---------------------------------------------------------------------------
+import hashlib                                                   # noqa: E402
+
+F1, F2 = 1000.0, 1270.0          # see tests/test_envelope_pa.py for why not 1200
+
+
+def _two_tone(path, pep, secs=3.0, fs=FS, f1=F1, f2=F2):
+    t = np.arange(int(fs * secs)) / fs
+    x = (pep / 2) * np.cos(2 * np.pi * f1 * t) + (pep / 2) * np.cos(2 * np.pi * f2 * t + 0.3)
+    np.round(x).astype("<i2").tofile(path)
+
+
+def _lines_db(path, freqs, fs=FS):
+    """Line amplitudes (dB) from the last whole second of an int16 file."""
+    y = np.fromfile(path, dtype="<i2").astype(np.float64)[-fs:]
+    spec = np.abs(np.fft.rfft(y)) * 2.0 / len(y)
+    return {f: 20 * np.log10(spec[int(round(f))] + 1e-30) for f in freqs}
+
+
+def _sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+# args -> sha256 of the output, recorded before --tx-chain existed (506047d)
+HFCHAN_LEGACY_PINS = {
+    ("--No", "-20", "--pa-rapp", "2,16000", "--seed", "3"): "46263adb2ced45913eb3041f60f3329f536d8a47d7f6c010d89a897f67bf0169",
+    ("--No", "-25", "--clip", "12000", "--mpp", "--seed", "3", "--dur", "30"): "d40803205b574390e79038498a61dcf20e849fa3daf01eb42f3f887b1c5abc5b",
+    ("--No", "-30", "--agc", "--seed", "3"): "9233d1150732e7501ec6c739adeadfba92d34955b3b55041fe4d502eba6997e8",
+}
+
+
+@pytest.mark.parametrize("args", sorted(HFCHAN_LEGACY_PINS), ids=lambda a: a[2])
+def test_legacy_output_is_pinned(tmp_path, args):
+    """Default unchanged: the same bytes with the flag absent and with
+    --tx-chain legacy."""
+    inp = tmp_path / "in.raw"
+    _two_tone(inp, 24000.0)
+    for extra in ((), ("--tx-chain", "legacy")):
+        outp = tmp_path / "out.raw"
+        _run(inp, outp, *args, *extra, "--quiet")
+        assert _sha(outp) == HFCHAN_LEGACY_PINS[args], f"legacy hfchan output moved {extra}"
+
+
+def test_rig_pa_makes_imd3_and_no_inband_harmonics(tmp_path):
+    """The contrast the flag exists for, at hfchan's native 8 kHz: under rig the
+    Rapp PA acts on the envelope (2f1-f2 present, 3f1 / 2f1+f2 / f1+2f2 / 3f2
+    absent); the legacy --pa-rapp acts on samples and makes all of them. The
+    floor here is int16 output quantisation, hence 60 dB and not the 80 dB the
+    stage itself meets (tests/test_envelope_pa.py)."""
+    inp = tmp_path / "in.raw"
+    vsat = 20000.0
+    _two_tone(inp, vsat)
+    odd_sums = (3 * F1, 2 * F1 + F2, F1 + 2 * F2, 3 * F2)
+    freqs = (F1, 2 * F1 - F2, 2 * F2 - F1) + odd_sums
+    rig, leg = tmp_path / "rig.raw", tmp_path / "leg.raw"
+    _run(inp, rig, "--tx-chain", "rig", "--tx-ssbfilt", "off", "--pa-rapp", f"2,{vsat:g}",
+         "--ssbfilt", 0, "--quiet")
+    _run(inp, leg, "--pa-rapp", f"2,{vsat:g}", "--ssbfilt", 0, "--quiet")
+    r, l = _lines_db(rig, freqs), _lines_db(leg, freqs)
+    assert r[2 * F1 - F2] - r[F1] > -30.0 and r[2 * F2 - F1] - r[F1] > -30.0
+    for f in odd_sums:
+        assert r[f] - r[F1] < -60.0, f"rig PA made an in-band product at {f:g} Hz"
+        assert l[f] - l[F1] > -45.0, f"legacy PA should show {f:g} Hz"
+
+
+def test_rig_clip_is_a_hard_envelope_limit(tmp_path):
+    """--clip under rig is the PA's hard limit: no IMD below the ceiling, IMD above."""
+    inp = tmp_path / "in.raw"
+    _two_tone(inp, 12000.0)
+    under, over = tmp_path / "u.raw", tmp_path / "o.raw"
+    common = ("--tx-chain", "rig", "--tx-ssbfilt", "off", "--ssbfilt", 0)
+    _run(inp, under, *common, "--clip", 16000, "--quiet")
+    stats = _run(inp, over, *common, "--clip", 9000)
+    f3 = 2 * F1 - F2
+    u, o = _lines_db(under, (F1, f3)), _lines_db(over, (F1, f3))
+    assert u[f3] - u[F1] < -60.0
+    assert o[f3] - o[F1] > -30.0
+    m = re.search(r"peak\.+:\s*([\d.]+)", stats)
+    assert float(m.group(1)) <= 9000.0 + 0.01, "the reported peak is the RF envelope"
+    assert float(re.search(r"clipped\.:\s*([\d.]+)%", stats).group(1)) > 5.0
+    assert "tx_chain: rig" in stats and "env-hard@9000" in stats
+
+
+def test_rig_tx_filter_is_the_data_passband_by_default(tmp_path):
+    inp = tmp_path / "in.raw"
+    t = np.arange(FS * 3) / FS
+    (6000 * np.sin(2 * np.pi * 200.0 * t) + 6000 * np.sin(2 * np.pi * 3600.0 * t)
+     ).astype("<i2").tofile(inp)
+    filt, flat = tmp_path / "f.raw", tmp_path / "n.raw"
+    _run(inp, filt, "--tx-chain", "rig", "--ssbfilt", 0, "--quiet")
+    _run(inp, flat, "--tx-chain", "rig", "--tx-ssbfilt", "off", "--ssbfilt", 0, "--quiet")
+    f, n = _lines_db(filt, (200.0, 3600.0)), _lines_db(flat, (200.0, 3600.0))
+    assert abs(f[200.0] - n[200.0]) < 1.0, "200 Hz is inside the 150-2900 Hz data filter"
+    assert f[3600.0] < n[3600.0] - 20.0, "3600 Hz is outside it"
+    narrow = tmp_path / "w.raw"
+    _run(inp, narrow, "--tx-chain", "rig", "--tx-ssbfilt", "300,2700", "--ssbfilt", 0,
+         "--quiet")
+    assert _lines_db(narrow, (200.0,))[200.0] < n[200.0] - 6.0
+
+
+def test_rig_alc_overshoots_the_burst_head(tmp_path):
+    inp = tmp_path / "in.raw"
+    _tone(inp, amp=4000.0, secs=2.0)
+    base, alc = tmp_path / "b.raw", tmp_path / "a.raw"
+    common = ("--tx-chain", "rig", "--tx-ssbfilt", "off", "--ssbfilt", 0, "--quiet")
+    _run(inp, base, *common)
+    _run(inp, alc, *common, "--alc", "6,10")
+    b = np.fromfile(base, dtype="<i2").astype(np.float64)
+    a = np.fromfile(alc, dtype="<i2").astype(np.float64)
+    head = slice(80, 160)                       # 10-20 ms in: past the 8 ms PA delay
+    tail = slice(FS, FS + 800)
+    assert np.std(a[head]) / np.std(b[head]) > 1.25, "the head carries the overshoot"
+    assert np.std(a[tail]) / np.std(b[tail]) == pytest.approx(1.0, abs=0.01)
+
+
+@pytest.mark.parametrize("args,needle", [
+    (("--alc", "3"), "--tx-chain rig"),
+    (("--pa-sideband", "fold"), "--tx-chain rig"),
+    (("--tx-ssbfilt", "300,2700"), "--tx-chain rig"),
+    (("--tx-chain", "rig", "--pa-rapp", "2", "--clip", "9000"), "--pa-rapp"),
+    (("--tx-chain", "rig", "--tx-ssbfilt", "2900,150"), "--tx-ssbfilt"),
+])
+def test_rig_flag_conflicts_exit(tmp_path, args, needle):
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.2)
+    with pytest.raises(SystemExit) as e:
+        _run(inp, tmp_path / "o.raw", *args)
+    assert needle in str(e.value)
+
+
+def test_profile_selects_the_rig_chain(tmp_path):
+    from skywave import channel_profile
+    prof = tmp_path / "rig.toml"
+    prof.write_text('[tx]\nchain = "rig"\npa_rapp_p = 2\nalc_db = 3\n')
+    d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
+    assert d["tx_chain"] == "rig" and d["alc"] == "3" and d["pa_rapp"] == "2"
+    # a legacy-chain profile's alc_db stays a harness-only field for hfchan, as before
+    prof.write_text('[tx]\nalc_db = 3\n')
+    d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
+    assert "alc" not in d and "tx_chain" not in d
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.5)
+    prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
+    assert "tx_chain: rig" in _run(inp, tmp_path / "o.raw", "--profile", prof)

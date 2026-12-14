@@ -35,7 +35,7 @@ Schema (all keys optional; unset -> the consumer's own default):
 `[reverse]` is the asymmetry hook: the top-level [noise].sigma / [tx].drive set BOTH
 directions; [reverse] overrides the reverse direction only (a weak ACK path, a QRP peer).
 Most profiles omit it (symmetric). hfchan (a one-way filter) ignores harness-only fields
-(link/tr/alc/clock_ppm/reverse) with no error.
+(link/tr/clock_ppm/reverse, and alc unless [tx] chain = "rig") with no error.
 """
 import json
 import os
@@ -173,6 +173,12 @@ def to_hfchan_defaults(prof):
         d["gain"] = float(tx["drive"])
     if "pa_rapp_p" in tx:
         d["pa_rapp"] = str(tx["pa_rapp_p"])
+    if "chain" in tx:
+        d["tx_chain"] = str(tx["chain"]).strip().lower()
+    # hfchan has an ALC only in its rig chain; under legacy alc_db stays the
+    # harness-only field it always was for hfchan.
+    if d.get("tx_chain") == "rig" and "alc_db" in tx:
+        d["alc"] = _fmt(float(tx["alc_db"]))
     if rx.get("agc"):
         d["agc"] = str(rx["agc"])
     if qrm.get("occupancy"):

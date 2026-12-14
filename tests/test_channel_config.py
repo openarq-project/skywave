@@ -41,7 +41,7 @@ RICH = {
     "SIM_PA_P": "2.5", "SIM_PA_VSAT": "30000", "SIM_ALC_OVERSHOOT_DB": "3",
     "SIM_TX_CHAIN": "RIG",
     "SIM_RX_PAD_DB": "-6", "SIM_RX_AGC": "data",
-    "SIM_RIG_BPF": "voice", "SIM_RIG_ORDER": "4", "SIM_WATTERSON": "POOR",
+    "SIM_RIG_BPF": "NARROW", "SIM_RIG_ORDER": "4", "SIM_WATTERSON": "POOR",
     "SIM_FADE_DOPPLER_HZ": "1.0", "SIM_FADE_DELAY_MS": "2.0", "SIM_FADE_DUR_S": "600",
     "SIM_FADE_SCHEDULE": "good,poor", "SIM_FADE_SEED": "7", "SIM_LINK_DELAY_MS": "5",
     "SIM_TR_KEY_MS": "20", "SIM_TR_UNKEY_MS": "30", "SIM_TR_JITTER_MS": "4",

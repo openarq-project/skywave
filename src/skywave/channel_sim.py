@@ -863,7 +863,8 @@ def _resolve_rig_band():
     """(lo_hz, hi_hz) for the rig passband, or None when disabled (the default)."""
     if RIG_LO and RIG_HI:
         return (float(RIG_LO), float(RIG_HI))
-    return RIG_BPF_PRESETS.get(RIG_BPF)  # None for 'off' / unknown
+    return RIG_BPF_PRESETS.get(RIG_BPF)  # None for 'off' (an unknown name is refused
+                                         # in build_channel_effects)
 
 
 class RigBPF:
@@ -2024,6 +2025,18 @@ def build_channel_effects():
     # link); a real link cascades the transmitter's TX filter and the receiver's RX filter.
     rig_band = _resolve_rig_band()
     rig_desc = "rig_bpf=off"
+    # Fail loud on a passband that does not resolve: an unknown preset name, or one
+    # edge of a custom band without the other, used to mean "no filter" / "the
+    # preset" in silence (provenance doctrine: never a quiet default).
+    if bool(RIG_LO) != bool(RIG_HI):
+        print("channel_sim: SIM_RIG_LO and SIM_RIG_HI set a custom rig passband "
+              "together — set both, or neither", file=sys.stderr, flush=True)
+        return 2
+    if rig_band is None and RIG_BPF != "off":
+        print(f"channel_sim: unknown SIM_RIG_BPF='{RIG_BPF}' "
+              f"(use off|{'|'.join(RIG_BPF_PRESETS)}, or SIM_RIG_LO + SIM_RIG_HI)",
+              file=sys.stderr, flush=True)
+        return 2
     if COMPLIANCE:
         # Reference channel: the DEFAULT rig BPF is superseded here (explicit
         # settings were rejected above).

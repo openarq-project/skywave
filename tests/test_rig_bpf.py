@@ -58,3 +58,34 @@ def test_end_to_end_link_band_limits():
         if k >= 4:
             outband += float(np.dot(y, y))
     assert inband > 100 * outband, "3.6 kHz must be crushed vs 1 kHz through TX+RX filters"
+
+
+# ---- an unknown passband must not mean "no filter" (2026-12-14) ----------------
+def test_unknown_rig_bpf_preset_refuses_to_start(capsys):
+    """SIM_RIG_BPF=voice (or any typo) used to resolve to no filter at all, with a
+    banner reading rig_bpf=off: a run that believed it had the rig passband ran
+    flat to Nyquist."""
+    cs = load_sim(SIM_RIG_BPF="voice")
+    assert cs.build_channel_effects() == 2
+    err = capsys.readouterr().err
+    assert "SIM_RIG_BPF='voice'" in err and "narrow" in err
+
+
+def test_half_a_custom_rig_band_refuses_to_start(capsys):
+    """SIM_RIG_LO without SIM_RIG_HI was ignored in silence (the preset ran)."""
+    for env in ({"SIM_RIG_LO": "200"}, {"SIM_RIG_HI": "2800"}):
+        cs = load_sim(SIM_RIG_BPF="data", **env)
+        assert cs.build_channel_effects() == 2
+        assert "SIM_RIG_LO and SIM_RIG_HI" in capsys.readouterr().err
+
+
+def test_off_empty_and_custom_bands_still_build():
+    for env, want in (({"SIM_RIG_BPF": "off"}, None), ({"SIM_RIG_BPF": ""}, None),
+                      ({"SIM_RIG_BPF": "NARROW"}, (300.0, 2400.0)),
+                      ({"SIM_RIG_BPF": "off", "SIM_RIG_LO": "200", "SIM_RIG_HI": "2800"},
+                       (200.0, 2800.0))):
+        cs = load_sim(**env)
+        eff = cs.build_channel_effects()
+        assert not isinstance(eff, int), env
+        assert (eff.rig_ab_tx is None) == (want is None), env
+        assert cs._resolve_rig_band() == want

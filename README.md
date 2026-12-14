@@ -16,7 +16,8 @@ in-process Python object. It models:
 - Watterson/CCIR ionospheric fading, as named presets or a custom delay/Doppler pair, with
   optional scheduled fade over the course of a run
 - ITU-R P.372 background noise environments and impulsive noise
-- a transmit chain: ALC overshoot, Rapp soft-PA compression, drive level
+- a transmit chain: ALC overshoot, Rapp soft-PA compression, drive level; optionally in
+  the order of a real SSB rig (TX filter, ALC, then a PA on the RF envelope)
 - a receive chain: SSB rig passband, AGC, level pad
 - co-channel interference (QRM), carrier frequency offset, sample-clock skew, and
   transmit/receive turnaround timing

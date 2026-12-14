@@ -37,19 +37,29 @@ sound card.
 
 ## 2. Signal chain
 
+The transmit side runs in one of two orders, selected by `SIM_TX_CHAIN`
+(Section 6.4). `legacy` is the default and the order every corpus to date ran
+under. `rig` is the order of a real SSB transmitter.
+
 ```
 modem TX (int16, 48 kHz)
   -> TX gain
-  -> ALC model (optional)
-  -> PA model (hard clip or Rapp, referenced to VSAT)
-  -> TX statistics (peak / RMS / PAPR / clip fraction)
+
+  SIM_TX_CHAIN=legacy (default)        SIM_TX_CHAIN=rig
+  -> ALC model (optional)              -> TX passband filter (default on)
+  -> PA on audio samples: hard clip    -> ALC model (optional)
+     at the int16 rail, or Rapp        -> PA on the RF envelope: hard limit
+     at VSAT                              or Rapp, at VSAT
+  -> TX statistics                     -> TX statistics
+  -> TX passband filter (default on)
+
   -> Watterson fade (float64, linear, no clip)
   -> frequency offset / clock skew (optional)
   -> link delay
   -> half-duplex delivery gate
   -> + noise: AWGN, or impulsive/atmospheric (optional)
   -> + co-channel interference (optional)
-  -> RX passband filter (optional)
+  -> RX passband filter (default on)
   -> RX AGC (optional)
   -> RX level pad (-12 dB default)
   -> rail guard (telltale, expected 0)
@@ -57,8 +67,11 @@ modem TX (int16, 48 kHz)
   -> modem RX
 ```
 
-Stages marked optional are opt-in knobs with a stated default; everything
-else always runs. The following sections walk the chain in a slightly
+Stages marked optional are opt-in knobs with a stated default; the two
+passband filters are on by default (`SIM_RIG_BPF=data`, 150-2900 Hz) and
+can be turned off; everything else always runs. TX statistics (peak / RMS /
+PAPR / clip fraction) are the equal-PEP calibration point. Keying is read
+off the signal at that same point. The following sections walk the chain in a slightly
 reordered sequence: the fade model, the noise model, the transmit chain,
 and the receive chain, followed by two properties that cut across the whole
 chain (linearity, and scheduled fading).
@@ -252,6 +265,14 @@ equal-PEP is the correct fairness axis across modems with different
 waveforms; changing the calibration target would silently rescale the SNR
 meaning of every noise level already in use.
 
+Where that measurement point sits depends on the chain order (Section 6.4).
+Under `legacy` it is a sample peak taken after the PA and before the TX
+passband filter. Under `rig` it is the peak of the RF envelope at the PA
+output, after the filter, which is the PEP that leaves the transmitter. The
+two give different numbers for the same modem, so a drive calibrated under
+one chain is not a calibration for the other; `skywave-sweep
+--calibrate-pep` keeps a separate file per chain (see the equal-PEP doc).
+
 ### 6.2 ALC overshoot
 
 Automatic level control (ALC) overshoot is modeled as a burst-onset-only
@@ -268,6 +289,13 @@ over 25 ms) and `alc=legacy` (about 7 dB over 2 ms, 5 second re-arm). Real
 ALC also imparts AM/PM (phase) distortion; this amplitude-only model does
 not capture that, which is an acknowledged fidelity gap.
 
+The overshoot is a gain ahead of the PA in both chain orders, so it drives
+the PA harder at each burst head. Under `legacy` it acts on the unfiltered
+modem audio. Under `rig` it acts after the TX passband filter, on the signal
+the PA actually sees. In neither is it a feedback loop from the PA output:
+the model reproduces the measured overshoot envelope, not the loop that
+causes it.
+
 ### 6.3 PA nonlinearity
 
 PA saturation is modeled at the transmit side only, and is referenced to
@@ -277,8 +305,8 @@ calibration point) meets a modeled PA ceiling rather than a wire artifact.
 This keeps a modem's PAPR-versus-average-power tradeoff expressed entirely
 inside the PA model.
 
-Two PA models are available. The default is a hard clip at the saturation
-level (VSAT). The alternative is a Rapp soft-saturation model with a
+Two AM/AM curves are available. The default is a hard limit. The
+alternative is a Rapp soft-saturation model with a
 literature default sharpness parameter p = 2, and a documented sweep range
 of 1.5 to 5 (the consensus range for a "typical class-AB solid-state PA");
 a plain Rapp model is known to under-model AM/AM behavior at low drive
@@ -288,6 +316,79 @@ two-tone third-order intermodulation distortion (IMD3), spanning -24 to
 -46 dBc below two-tone PEP across several rigs (IC-7300 -31 to -46 dBc,
 FT-991 -24 to -33 dBc, K3 -27 dBc, TS-590S -29 dBc; "below PEP" is the ARRL
 QST chart convention).
+
+What the curve is applied to differs between the two chain orders, and it
+is the larger of the two differences between them.
+
+Under `legacy` the curve acts on each audio sample: y = x g(|x|). The hard
+limit there is a clip at the int16 rail (`SIM_PA_VSAT` is ignored unless
+`SIM_PA_P` > 0). A memoryless curve on a real waveform produces every odd
+harmonic and sum product inside the audio band: for two tones, 3f1, 2f1+f2,
+f1+2f2 and 3f2, at about the level of its own IMD3. A real RF power
+amplifier cannot put anything there. Its harmonics are near three times the
+carrier frequency, and the transmitter's output filter removes them.
+
+Under `rig` the curve acts on the RF envelope. The audio x is the SSB
+signal Re{z e^(j wc t)}, with z the analytic signal of x; the PA output in
+its fundamental zone is Re{z g(|z|) e^(j wc t)}, which at audio is
+Re{z g(|z|)}. This produces the difference products around the carrier
+(2f1-f2, 3f1-2f2, ...) and nothing else: in the two-tone test the harmonic
+and sum products are more than 80 dB below either tone. `SIM_PA_VSAT` is
+honoured for both curves. The stage needs the analytic signal, which costs
+delay (below).
+
+Measured IMD3 of the envelope model, in dBc below two-tone PEP, against the
+two-tone PEP relative to VSAT:
+
+| p | PEP = VSAT - 6 dB | VSAT - 3 dB | VSAT | VSAT + 3 dB |
+|---|---|---|---|---|
+| 1.5 | -44.8 | -36.7 | -29.7 | -24.3 |
+| 2 | -52.4 | -41.2 | -31.4 | -24.4 |
+| 3 | -67.3 | -49.7 | -34.3 | -24.4 |
+| 5 | -95.9 | -66.0 | -38.7 | -24.2 |
+
+At p = 2 the measured rigs' -24 to -46 dBc at rated power corresponds to a
+rated PEP between about 4 dB under and 3 dB over VSAT. So `SIM_PA_VSAT` is
+best read as "rated PEP, give or take 3 dB", and a study that depends on the
+exact figure should sweep it. The table is a property of the model, not a
+fit to any rig.
+
+The product z g(|z|) is not itself an analytic signal. Difference products
+that land below the suppressed carrier (2f1-f2 is negative whenever f2 > 2
+f1) are splatter in the opposite sideband: real, transmitted, and rejected
+by the far receiver's sideband filter. Taking the plain real part folds
+them back into the passband, which overstates in-band distortion power by
+0.5 to 1.0 dB for a 150-2900 Hz signal but only 0.13 dB for a 500-2500 Hz
+one, so the bias depends on the waveform under test. The stage therefore
+hands on only the wanted sideband of the PA's distortion
+(`SIM_PA_SIDEBAND=ssb`, the default). `SIM_PA_SIDEBAND=fold` gives the
+plain real part, for comparison with instruments that fold (codec2 `ch
+--clip` does).
+
+Two consequences of working on the envelope, both easy to trip over:
+
+- The PA bounds the RF envelope at VSAT. It does not bound the audio
+  samples. The transmitted audio is one sideband of the RF waveform, and
+  with the opposite sideband's splatter removed its own peaks can exceed
+  VSAT by a dB or two under heavy overdrive. The `rig` chain therefore has
+  no int16 clip on the transmit side: the signal is carried in float to the
+  channel, as a fade-up is, and the receive pad and rail guard remain the
+  only int16 boundary.
+- The peak that matters for PEP is the RF envelope peak, which the stage
+  reports directly. Under `rig` the TX statistics use it, and clip fraction
+  counts envelope samples over VSAT.
+
+Delay. The analytic signal comes from an FIR Hilbert transformer whose
+length sets how close to DC it stays accurate. The data passband starts at
+150 Hz, which needs 511 taps at 48 kHz (within 0.05 dB from 150 Hz up; the
+255 taps the fade stage uses are 2.7 dB down there). The length scales with
+the cable rate, so the delay is 5.3 ms at any rate. The wanted-sideband
+projection adds a second, shorter transformer, for 8.0 ms in total (5.3 ms
+with `fold`). VOX keying follows the delayed signal. A PTT edge is not
+delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
+carries the last 8 ms of each burst; the simulator warns at startup if the
+hang is too short for that. An ARQ round trip is about 16 ms longer under
+`rig` than under `legacy`.
 
 The BER penalty from PA nonlinearity is mild for serial-tone or PSK
 waveforms (under 0.5-1 dB near saturation), but the out-of-band splatter
@@ -301,13 +402,56 @@ historical context, a 1980 ANDVT study found an optimal deliberate peak
 clipping level of 8.0-9.5 dB for multitone DPSK, an early data point on the
 same clip-versus-backoff tradeoff.
 
+### 6.4 Chain order
+
+A real SSB transmitter filters the audio first (the sideband filter in the
+exciter), the ALC acts on the filtered signal, and the PA amplifies last.
+`SIM_TX_CHAIN=rig` runs the stages in that order. The default,
+`SIM_TX_CHAIN=legacy`, runs the ALC and the PA first and the TX passband
+filter afterwards. Legacy stays the default because the filter is on by
+default, so changing the order would move every existing baseline; unset,
+the simulator's output is byte-identical to earlier versions.
+
+The legacy order is wrong in two ways that matter whenever a waveform is
+driven into the PA:
+
+1. The PA sees peaks the filter would have removed, and the filter then
+   removes much of the PA's distortion. Clipping looks cheaper than it is.
+2. The filter regrows the peaks the PA cut. The signal that leaves the
+   transmitter exceeds the PA's ceiling, while the TX statistics, taken
+   before the filter, still report the ceiling. The calibration point is
+   not what is emitted.
+
+Measured on a wideband (150-2900 Hz) noise-like signal through the default
+filter, same ceiling and same drive in both chains. "Backoff" is the
+ceiling over the signal's RMS envelope. Signal-to-distortion is in-band.
+
+| PA curve | Backoff | Legacy S/D | Rig S/D | Legacy emitted envelope over its reported peak |
+|---|---|---|---|---|
+| hard | 3 dB | 22.4 dB | 20.1 dB | +4.8 dB |
+| hard | 6 dB | 34.9 dB | 31.9 dB | +3.6 dB |
+| Rapp p=2 | 3 dB | 20.8 dB | 19.3 dB | +4.3 dB |
+| Rapp p=2 | 6 dB | 27.6 dB | 25.7 dB | +3.1 dB |
+
+Under `rig` the RF envelope never exceeds the ceiling, by construction, and
+the reported peak is that envelope. The legacy chain understates distortion
+by 1.5 to 3 dB here and lets 3 to 5 dB more peak power out than it reports.
+Any result that turns on how hard a waveform can be clipped or driven
+should be read under `rig`.
+
+`rig` is refused together with the FM port (which owns the TX filter slot
+and has its own limiter) and with the App E compliance mode (which has no
+radio filters). With the passband filter turned off it runs as ALC then PA.
+The run banner, the per-direction statistics file, and the `tx_chain`
+corpus column all record which chain ran.
+
 ## 7. The receive chain
 
 ### 7.1 Passband filter
 
-An optional receive bandpass filter models the receiver's SSB passband
-ahead of demodulation, one of the opt-in receiver-emulation stages
-alongside AGC.
+A receive bandpass filter models the receiver's SSB passband ahead of
+demodulation. It is on by default with the same band as the transmit
+filter (`SIM_RIG_BPF=data`, 150-2900 Hz) and can be turned off.
 
 ### 7.2 AGC
 
@@ -464,6 +608,19 @@ the channel physics:
 
 Deliberate exclusions, and the reasoning behind each:
 
+- PA phase distortion and memory. Both PA curves are amplitude-only (AM/AM)
+  and memoryless: no AM/PM, no thermal or bias memory, no frequency
+  dependence across the passband. Real class-AB amplifiers show all three,
+  and plain Rapp is known to under-model low-drive AM/AM (Section 6.3).
+- Adjacent-channel splatter as an output. Under `SIM_TX_CHAIN=rig` the PA's
+  opposite-sideband and out-of-passband products are computed but not
+  measured: there is no occupied-bandwidth or adjacent-channel-power
+  figure in the statistics yet, although Section 6.3 argues it should be a
+  first-class output. Under `legacy` the PA's spectrum is not physical at
+  all (in-band harmonics), so no spectral figure should be taken from it.
+- ALC as a control loop. The ALC is a measured overshoot envelope applied
+  ahead of the PA, not a loop closed around the PA output, so it does not
+  hold average power constant as drive changes.
 - 24-bit or float32 modem interconnect. Not modeled; int16 is the realistic
   sound-card interface real external modems actually use, and the
   quantization budget after the RX pad (Section 7.4) is already generous.

@@ -40,6 +40,33 @@ off the `robust_peak`, which excludes the loopback cold-start transient -- setti
 gain off the raw peak would key it to that glitch and under-drive the modem by several
 dB.
 
+## One calibration per transmit chain
+
+The simulator has two transmit-chain orders (`SIM_TX_CHAIN`, channel-model doc
+Section 6.4), and they measure the peak at different points. Under the default
+`legacy` chain `robust_peak` is a sample peak taken before the TX passband filter.
+Under `rig` it is the peak of the RF envelope at the PA output, after the filter:
+the PEP the transmitter emits. The same modem therefore calibrates to a different
+`TXGAIN` under each, and the two are kept in separate files:
+
+    results/<modem>_txgain.txt        legacy (the default)
+    results/<modem>_txgain.rig.txt    SIM_TX_CHAIN=rig
+
+`--calibrate-pep` writes the file for the chain it ran under, so calibrate for
+`rig` with the knob set:
+
+    SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep <modem>
+
+`sweep_runner` reads the file for the chain each cell runs, including a cell that
+selects the chain through its spec `env` or a profile. A `rig` cell with no `rig`
+calibration stops with an error; it never falls back to the legacy gain. Each
+corpus row records its chain in the `tx_chain` column.
+
+With the default PA ceiling (`SIM_PA_VSAT=32767`) and the default target of -1 dBFS,
+a calibrated modem's peaks sit 1 dB under the PA's ceiling. That is a hard limit by
+default, so the PA is transparent at the calibrated drive; with a Rapp curve
+(`SIM_PA_P=2`) the same drive is already about 1 dB into compression at the peaks.
+
 ## Scope: which modes it measures
 
 The default clean run only exercises the modes the rate controller reaches on a clean

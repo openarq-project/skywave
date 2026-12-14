@@ -25,7 +25,7 @@ input surface (grow *that*, not ad-hoc `os.environ.get` calls in adapter code).
 | argv[0] | `payload_bytes` | bytes to transfer A→B | 4096 |
 | argv[1] | `timeout_s` | transfer deadline (excludes connect) | 120 |
 | env | `SIGMA` | AWGN std, int16 LSBs (0 = clean); passed through to `channel_sim` | 0 |
-| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.txt`) | 1.0 |
+| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.txt`; `_txgain.rig.txt` under `SIM_TX_CHAIN=rig`) | 1.0 |
 | env | `SEED` | RNG seed; the framework varies it per rep | 1234 |
 | env | `NP_STATS` | signal-stats sidecar prefix `channel_sim` writes (feeds per-row snr3k) | "" |
 | env | `SIM_HALF_DUPLEX` | 1 = HD keying in the channel | 0 |

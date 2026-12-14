@@ -66,8 +66,12 @@ direction the on-air transform is a full chain:
      │  RX level pad
      │  rail guard
      ▼
-  int16 RX out          ([...] = an off-by-default impairment knob)
+  int16 RX out          ([...] = an impairment knob; the two SSB filters are on by default)
 ```
+
+That is the default transmit order. `SIM_TX_CHAIN=rig` runs the transmit side as
+a real SSB rig does: gain, SSB TX filter, ALC, then a PA acting on the RF
+envelope (channel-model doc, Section 6.4).
 
 Half-duplex keying (VOX or real PTT), hangtime, deaf-while-transmitting,
 collision, and T/R key/unkey latency are first-class. Everything past the TX
@@ -193,8 +197,10 @@ field, not just one competitor.
 3. PA nonlinearity beyond a hard clip. The field's best PA model is codec2's
    ideal magnitude limiter. skywave adds a soft-PA (Rapp AM/AM compression) so
    over-driving a *high-PAPR* waveform splatters sooner than a low-PAPR one,
-   the PAPR-dependent behavior a hard clip misses, with a complex-envelope
-   companion model for spectral/ACPR calibration.
+   the PAPR-dependent behavior a hard clip misses. With `SIM_TX_CHAIN=rig` the
+   PA acts on the RF envelope behind the TX filter and ALC, so it makes the
+   intermodulation a real PA makes and none of the in-band harmonics a curve
+   on audio samples adds.
 
 4. Two-station half-duplex architecture. skywave is a *link* simulator with
    VOX/PTT keying, hangtime, deaf-while-transmitting, collision physics, and

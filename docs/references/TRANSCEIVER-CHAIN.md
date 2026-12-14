@@ -94,10 +94,15 @@ model the accompanying AM/PM distortion; that is an acknowledged gap, not
 an oversight.
 
 **PA nonlinearity.** `SIM_PA_P` sets the Rapp sharpness parameter
-(default 2, documented sweep range ~1.5-5) and `SIM_PA_VSAT` sets the
-saturation level. The IMD3 validation band, -24 to -46 dBc below PEP
+(0 = a hard limit, the default; 2 is the literature value, documented sweep
+range ~1.5-5) and `SIM_PA_VSAT` sets the saturation level. Where the curve
+is applied depends on `SIM_TX_CHAIN`: under the default `legacy` chain it
+acts on audio samples ahead of the TX filter, and under `rig` on the RF
+envelope after the TX filter and ALC, which is what a real PA does (channel-
+model doc Sections 6.3 and 6.4). The IMD3 validation band, -24 to -46 dBc below PEP
 across the measured rigs in Topic 3, is the literature-consistency check
-for the model, using the "below PEP" convention. The serial-tone-versus-
+for the model, using the "below PEP" convention; the envelope model at
+p = 2 gives -31.4 dBc with the two-tone PEP at VSAT. The serial-tone-versus-
 multicarrier backoff finding (DERA, Topic 3) means PA-backoff sensitivity
 should be measured separately for OFDM-like and serial-tone-like
 waveforms rather than pooled, with occupied-bandwidth compliance treated

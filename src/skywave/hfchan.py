@@ -66,6 +66,8 @@ output, so leave that much silence after a burst. The output file is int16 with 
 receive pad, and the wanted-sideband audio of an overdriven PA can exceed the PA's
 own ceiling by a dB or two, so put the ceiling below full scale (--pa-rapp 2,16000)
 when driving into it; OutClipped reports any output sample that hit the rail.
+The RECEIVE filter is still --ssbfilt's fixed 300-2700 Hz: a waveform that uses the
+150-2900 Hz transmit passband is cut by it at receive unless --ssbfilt 0.
 
   echo 'quick pipe:'   modem_tx | hfchan --No -20 --mpp | modem_rx
 """

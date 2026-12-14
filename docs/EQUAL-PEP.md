@@ -72,6 +72,17 @@ ways: a gain declared for `rig` will not drive a legacy cell either, so one pinn
 gain cannot serve a spec that mixes chains. This check comes before the
 `EQUAL_GAIN` and `SKYW_ALLOW_UNCALIBRATED` escapes.
 
+A `rig` calibration is also specific to the settings that shape the signal ahead
+of the PA: the TX filter (`SIM_RIG_BPF`, `SIM_RIG_ORDER`, a custom band) and the
+ALC. Under `legacy` the peak was taken before the filter, so those did not matter;
+under `rig` a cell that changes them is driven differently from the calibration run
+(about +0.8 dB for the `narrow` filter on an OFDM-like signal, as measured in review). The file
+is keyed by chain only, so the runner cannot catch this. Each row records
+`pa_in_dbfs`, the envelope peak that actually reached the PA input, and
+`clip_frac`: check them against the calibration target rather than assuming it
+held. `SIM_TXGAIN_A`/`SIM_TXGAIN_B`, which override the drive per station, are
+likewise not covered by the calibration gates.
+
 Under `rig` the calibration scales the envelope peak at the PA **input**
 (`pa_in_robust_peak` in the statistics), not the output peak. The output is capped
 at the PA ceiling, so it reads as exactly full scale for any modem that already
@@ -81,6 +92,14 @@ modem's envelope peaks then sit 1 dB under the ceiling and the PA is transparent
 the calibrated drive. With a Rapp curve (`SIM_PA_P=2`) the same drive is about 1 dB
 into compression at the peaks, so the emitted peak is about 2 dB under the ceiling;
 equal drive into the PA, not equal emitted PEP, is what the calibration then gives.
+
+The peak is the single largest envelope sample of the calibration run, in both
+chains. It varies by a few tenths of a dB between runs of a multicarrier modem, so
+one calibration cannot support a comparison at that scale; and under `rig` a
+hard-keyed burst's edge spike can set it (channel-model doc, Section 6.3). The
+statistics file also carries `pa_in_p999` and `pa_in_p9999`, percentiles of the
+same envelope that are steadier; using one of them as the calibration statistic is
+an open decision.
 
 ## Scope: which modes it measures
 

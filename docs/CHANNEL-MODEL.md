@@ -299,6 +299,16 @@ the PA actually sees. In neither is it a feedback loop from the PA output:
 the model reproduces the measured overshoot envelope, not the loop that
 causes it.
 
+Onset timing differs between the chains. Under `rig` the overshoot starts
+at the burst's first sample. Under `legacy` it starts at the boundary of
+the block the burst arrives in, so a burst that begins part-way into a
+block gets only the tail of the decay: with the `legacy` preset (7 dB over
+2 ms) and 21 ms blocks, +5.9 dB when the burst is block-aligned, +0.6 dB a
+quarter of a block in, and nothing from half a block. Bursts are not
+block-aligned, so legacy-chain ALC results understate the overshoot by an
+amount that depends on where each burst happened to fall. That timing is
+left as it was so existing legacy output does not change.
+
 ### 6.3 PA nonlinearity
 
 PA saturation is modeled at the transmit side only, and is referenced to
@@ -350,6 +360,11 @@ two-tone PEP relative to VSAT:
 | 3 | -67.3 | -49.7 | -34.3 | -24.4 |
 | 5 | -95.9 | -66.0 | -38.7 | -24.2 |
 
+The reference level in this table is one tone's level plus 6.02 dB (the
+two-tone PEP of the undistorted pair, the ARRL chart convention). Measured
+against the compressed output's own PEP instead, the figures at and above
+VSAT are 0.5 to 1 dB less negative.
+
 At p = 2 the measured rigs' -24 to -46 dBc at rated power corresponds to a
 rated PEP between about 4 dB under and 3 dB over VSAT. So `SIM_PA_VSAT` is
 best read as "rated PEP, give or take 3 dB", and a study that depends on the
@@ -370,6 +385,10 @@ By how much depends on the waveform's bandwidth, the curve, and the backoff
 | 150-2900 Hz | Rapp p=2 | +0.7 dB | +0.7 dB | +0.7 dB |
 | 500-2500 Hz | hard | +0.2 dB | +0.2 to +0.3 dB | +0.4 to +0.7 dB |
 | 500-2500 Hz | Rapp p=2 | +0.1 dB | +0.1 dB | +0.1 dB |
+
+(Distortion is counted inside the signal's own band. The hard-limit
+figures at 8 dB backoff, where there is little distortion to measure,
+scatter by several tenths of a dB from seed to seed.)
 
 A wide waveform is charged more than a narrow one, so the fold is a bias
 between the things being compared, not a constant. The stage therefore
@@ -408,12 +427,32 @@ length sets how close to DC it stays accurate. The data passband starts at
 150 Hz, which needs 511 taps at 48 kHz (within 0.05 dB from 150 Hz up; the
 255 taps the fade stage uses are 2.7 dB down there). The length scales with
 the cable rate, so the delay is 5.3 ms at any rate. The wanted-sideband
-projection adds a second, shorter transformer, for 8.0 ms in total (5.3 ms
-with `fold`). VOX keying follows the delayed signal. A PTT edge is not
+projection needs a second transformer of the same length, for 10.6 ms in
+total (5.3 ms with `fold`). A shorter second transformer was tried and
+rejected: it read the distortion landing in 150-175 Hz 0.7 to 0.9 dB low.
+VOX keying follows the delayed signal. A PTT edge is not
 delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
-carries the last 8 ms of each burst; the simulator warns at startup if the
-hang is too short for that. An ARQ round trip is about 16 ms longer under
+carries the last 10.6 ms of each burst; the simulator warns at startup if the
+hang is too short for that. An ARQ round trip is about 21 ms longer under
 `rig` than under `legacy`.
+
+The same delay changes what the key-settle gate removes. With PTT keying
+and the default `SIM_TR_KEY_MS` the first block after key-up is not
+delivered, in either chain. Under `rig` the signal reaches that gate 10.6 ms
+later, so 10.6 ms less of each burst's head is lost (10.7 ms against
+21.3 ms for a burst that starts with its PTT). A modem whose preamble is
+only just long enough will therefore do better under `rig` for a reason
+that has nothing to do with the PA. When comparing the two chains on
+acquisition, account for it or set `SIM_TR_KEY_MS=0`.
+
+Two limits of the stage itself. It is accurate from 150 Hz up: content
+below that, or DC, is distorted as if clipped sample by sample (an
+over-driven 60 Hz tone shows a third harmonic at -22 dB), so the simulator
+warns at startup when `rig` runs with no TX filter or one reaching below
+150 Hz. And at an 8 kHz cable rate the sampled envelope misses the true
+peak between samples: by 0.15 dB on average and up to 0.3 dB for a
+150-2900 Hz signal, a little less for a narrower one. That reaches the
+reported peak and the calibration at `SIM_FS=8000`, not the distortion.
 
 The BER penalty from PA nonlinearity is mild for serial-tone or PSK
 waveforms (under 0.5-1 dB near saturation), but the out-of-band splatter
@@ -449,26 +488,62 @@ driven into the PA:
 
 Measured on a wideband (150-2900 Hz) noise-like signal through the default
 filter, same ceiling and same drive in both chains. "Backoff" is the
-ceiling over the signal's RMS envelope. Signal-to-distortion is in-band.
+ceiling over the RMS envelope of the modem's signal, before the TX filter.
+Signal-to-distortion is in-band. Means of four 16-second realizations; the
+S/D figures vary by about 0.3 dB between them (1.5 dB for legacy with a
+hard limit at 6 dB) and the last column by about 0.5 dB.
 
 | PA curve | Backoff | Legacy S/D | Rig S/D | Legacy emitted envelope over its reported peak |
 |---|---|---|---|---|
-| hard | 3 dB | 22.4 dB | 20.1 dB | +4.8 dB |
-| hard | 6 dB | 34.9 dB | 31.9 dB | +3.6 dB |
-| Rapp p=2 | 3 dB | 20.8 dB | 19.3 dB | +4.3 dB |
-| Rapp p=2 | 6 dB | 27.6 dB | 25.7 dB | +3.1 dB |
+| hard | 3 dB | 22.1 dB | 19.9 dB | +5.2 dB |
+| hard | 6 dB | 33.9 dB | 31.0 dB | +3.6 dB |
+| Rapp p=2 | 3 dB | 20.6 dB | 19.2 dB | +4.5 dB |
+| Rapp p=2 | 6 dB | 27.2 dB | 25.4 dB | +3.1 dB |
 
 Under `rig` the RF envelope never exceeds the ceiling, by construction, and
 the reported peak is that envelope. The legacy chain understates distortion
 by 1.5 to 3 dB here and lets 3 to 5 dB more peak power out than it reports.
 Any result that turns on how hard a waveform can be clipped or driven
-should be read under `rig`.
+should be read under `rig`, with the two cautions that follow.
+
+The answer depends on the TX filter's shape. The only filter modelled is a
+Butterworth (order 6 by default). How much of a modem-side clip survives
+the filter depends on how steep and how ringing that filter is, and real
+rigs differ. As an illustration, take a 16-carrier OFDM-like waveform
+(200-2825 Hz) with a modem-side envelope clip to 5 dB, and ask how much
+mean power the clip buys at equal emitted PEP (means of six realizations,
+which individually range about 0.4 dB either side):
+
+| Chain / TX filter | Gain from the clip at equal PEP |
+|---|---|
+| legacy | +4.6 dB |
+| rig, Butterworth order 4 | +1.8 dB |
+| rig, Butterworth order 6 (default) | +1.5 dB |
+| rig, Butterworth order 12 | +1.2 dB |
+| rig, elliptic order 8 (0.1 dB ripple, 60 dB stopband) | +1.0 dB |
+
+The legacy chain overstates the gain by about 3 dB, which is the error
+`rig` removes. What remains moves by about 0.8 dB across plausible filter
+shapes. The waveform and clipper here are synthetic stand-ins, not a
+modem, and the elliptic filter is not selectable in the simulator
+(`SIM_RIG_ORDER` is). A drive or clipping study should therefore quote a
+range over filter order rather than one number.
+
+The answer also depends on what "peak" means. The equal-PEP calibration
+(Section 6.1) keys the drive to the single largest envelope sample of one
+run. That figure varies by a few tenths of a dB from run to run for a
+multicarrier waveform, and a hard-keyed burst's sub-millisecond edge spike
+can set it for the whole run (the burst-edge note in Section 6.3). The
+statistics also record the 99.9 % and 99.99 % points of the PA-input
+envelope (`pa_in_p999`, `pa_in_p9999`), which do neither; they are
+reported and not yet used by the calibration.
 
 `rig` is refused together with the FM port (which owns the TX filter slot
 and has its own limiter) and with the App E compliance mode (which has no
 radio filters), and it requires 0 < `SIM_PA_VSAT` <= 32767: full scale is
 the PEP reference the receive pad and the interference budget are sized
-against. With the passband filter turned off it runs as ALC then PA.
+against. With the passband filter turned off it runs as ALC then PA, with
+the low-frequency warning described in Section 6.3.
 The run banner, the per-direction statistics file, and the `tx_chain`
 corpus column all record which chain ran.
 
@@ -645,6 +720,13 @@ Deliberate exclusions, and the reasoning behind each:
   figure in the statistics yet, although Section 6.3 argues it should be a
   first-class output. Under `legacy` the PA's spectrum is not physical at
   all (in-band harmonics), so no spectral figure should be taken from it.
+- TX filter shape. The transmit and receive passbands are Butterworth
+  filters of a chosen order. Real SSB filters (crystal, mechanical, DSP)
+  are steeper and ring differently, and under `SIM_TX_CHAIN=rig` that
+  changes how much of a modem-side clip survives, by several tenths of a
+  dB (Section 6.4). No measured rig filter response is modelled.
+- A transmit chain for the vector (FER) adapters. They have no PA or ALC
+  stage at all, so `SIM_TX_CHAIN` does not apply to them.
 - ALC as a control loop. The ALC is a measured overshoot envelope applied
   ahead of the PA, not a loop closed around the PA output, so it does not
   hold average power constant as drive changes.

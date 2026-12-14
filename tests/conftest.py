@@ -47,6 +47,33 @@ def sock_dir():
         shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def _host_and_env_isolation(monkeypatch):
+    """Two things no test may do to the machine or to the next test.
+
+    1. Kill other people's processes. sweep_runner.between_cell_cleanup() runs
+       `pkill -9 -f` for each of KILL_PATS ("the sim's script name", arecord and
+       aplay on plughw). A test that drives sweep_runner.main() for real therefore
+       SIGKILLed every matching process on the host: a live campaign's channel
+       sim, an on-air session's audio pipes, or the shell that started pytest if
+       its command line happened to contain the pattern (found 2026-12-14, when
+       that kept ending test runs with no failure in the output). Tests spawn
+       their own sims as `-m skywave.channel_sim` and reap them themselves, so
+       nothing here needs the pattern kill.
+    2. Leak its environment. load_sim() and friends rewrite os.environ, and
+       sweep_runner.run_cell reads it, so a test's knobs (SIM_TX_CHAIN=rig, a
+       TXGAIN) used to reach whichever test ran next. The environment is restored
+       after every test."""
+    from skywave import sweep_runner
+    monkeypatch.setattr(sweep_runner, "KILL_PATS", [])
+    snap = dict(os.environ)
+    yield
+    for k in list(os.environ):
+        if k not in snap:
+            del os.environ[k]
+    os.environ.update(snap)
+
+
 # every env key channel_sim reads (keep in sync with its header block)
 _SIM_ENV = ("SIGMA", "TXGAIN", "SEED", "NP_STATS", "SIM_TXDUMP", "SIM_KEYLOG")
 # physics/stage tests default to the RX pad OFF so each stage's output

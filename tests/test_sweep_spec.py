@@ -802,3 +802,94 @@ def test_resumed_old_corpus_gets_a_manifest_that_matches_it(tmp_path, monkeypatc
     fresh = tmp_path / "fresh.csv"
     _run_main(monkeypatch, spec, str(fresh))
     assert read_manifest(str(fresh))["columns"] == COLUMNS
+
+
+# ---- second review pass, 2026-12-14 -----------------------------------------------
+
+def test_pinned_txgain_declaration_is_checked_both_ways(tmp_path, monkeypatch):
+    """A gain declared for rig must not drive a legacy cell (a mixed spec, or a
+    leftover SKYW_TXGAIN_CHAIN)."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    _clear_gain_env(monkeypatch)
+    monkeypatch.setenv("TXGAIN", "1.4142")
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    with pytest.raises(SystemExit) as e:
+        sweep_runner.require_txgain_or_die("vara", {})
+    assert "two chains" in str(e.value)
+    monkeypatch.delenv("TXGAIN")                    # not pinned: the declaration is inert
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "vara_txgain.txt").write_text("1.5\n")
+    sweep_runner.require_txgain_or_die("vara", {})
+
+
+def _scripted_cell(tmp_path, monkeypatch, cell, lines=("RESULT 512/512 B in 4.0s\n",)):
+    from test_progress_corpus import _FakePopen
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen",
+                        lambda argv, **kw: type("F", (_FakePopen,),
+                                                {"script": list(lines)})(argv, **kw))
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        return sweep_runner.run_cell("loopback", cell, 0, w, f, "spec")
+
+
+def test_run_cell_refuses_an_undeclared_pinned_gain_on_a_rig_cell(tmp_path, monkeypatch):
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SKYW_TXGAIN_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("TXGAIN", "1.6964")
+    cell = {"sigma": 0, "payload": 512, "timeout": 60, "env": {"SIM_TX_CHAIN": "rig"}}
+    with pytest.raises(SystemExit) as e:
+        _scripted_cell(tmp_path, monkeypatch, cell)
+    assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    assert row["txgain"] == "1.6964"                 # the legacy cell is unchanged
+
+
+def test_run_cell_says_when_the_sim_ran_another_chain(tmp_path, monkeypatch, capsys):
+    """The row's tx_chain column comes from the sim; if that is not the chain the
+    drive was chosen for (an adapter's extra_env is applied last), say so."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    stats = tmp_path / "spec_loopback_s0_off_p512_r0.npstats.11"
+    stats.write_text(json.dumps({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
+                                 "robust_peak": 20000, "tx_chain": "rig"}))
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    assert row["tx_chain"] == "rig"
+    assert "mis-driven" in capsys.readouterr().out
+    stats.write_text(json.dumps({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
+                                 "robust_peak": 20000}))
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    assert row["tx_chain"] == "legacy"
+    assert "mis-driven" not in capsys.readouterr().out
+
+
+def test_rig_cells_cannot_be_appended_to_a_corpus_without_tx_chain(tmp_path):
+    out = tmp_path / "c.csv"
+    old = [c for c in COLUMNS if c != "tx_chain"]
+    out.write_text(",".join(old) + "\n")
+    with pytest.raises(SystemExit) as e:
+        sweep_runner.open_corpus(str(out), COLUMNS, required=("tx_chain",))
+    assert "tx_chain" in str(e.value)
+    assert out.read_text() == ",".join(old) + "\n"       # untouched
+    f, _w = sweep_runner.open_corpus(str(out), COLUMNS)  # a legacy resume still works
+    f.close()
+
+
+def test_uncalibrated_warning_is_printed_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner, "run_cell", lambda *a, **k: None)
+    monkeypatch.setattr(sweep_runner.time, "sleep", lambda s: None)
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    spec = _write_spec(tmp_path, [{"sigma": 0, "payload": 512, "reps": 1}])
+    _run_main(monkeypatch, spec, str(tmp_path / "o.csv"))
+    assert capsys.readouterr().out.count("WARNING (SKYW_ALLOW_UNCALIBRATED=1)") == 1

@@ -352,3 +352,12 @@ def test_rig_profile_overridden_to_legacy_drops_its_alc(tmp_path):
     with pytest.raises(SystemExit):
         _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy",
              "--alc", "3")
+
+
+def test_abbreviated_alc_under_legacy_is_still_refused(tmp_path):
+    prof = tmp_path / "rig.toml"
+    prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.2)
+    with pytest.raises(SystemExit):
+        _run(inp, tmp_path / "o.raw", "--profile", prof, "--tx-chain", "legacy", "--al", "5")

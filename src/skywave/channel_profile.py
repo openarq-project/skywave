@@ -139,7 +139,7 @@ def to_sim_env(prof):
     if "impulsive_vd_db" in noise:
         env["SIM_NOISE_VD"] = _fmt(float(noise["impulsive_vd_db"]))
     rx = prof.get("rx", {})
-    if rx.get("agc"):
+    if rx.get("agc") and str(rx["agc"]).strip().lower() not in ("false", "no", "off", "0"):
         # SIM_RX_AGC carries the mode itself (1 | data | voice). Until 2026-12-14
         # this wrote SIM_RX_AGC=1 plus a SIM_RX_AGC_MODE that channel_sim never
         # read, so `agc = "data"` or "voice" silently ran the 2/100 ms follower.

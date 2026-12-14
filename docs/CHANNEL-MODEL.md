@@ -392,10 +392,12 @@ Two consequences of working on the envelope, both easy to trip over:
   counts envelope samples over VSAT.
 - A burst that starts or stops abruptly has an envelope spike at its edge,
   as it does on a real SSB transmitter: the envelope of a step is not the
-  step. Measured through the default filter, a single tone keyed on at full
-  amplitude peaks 0.4 to 3.5 dB above its steady level at the edge,
-  depending on its frequency and starting phase; a 16-carrier burst shows
-  no edge excess over its own mid-burst peaks. Under `rig` that spike is
+  step. Measured through the default filter over twelve starting phases, a
+  single tone keyed on at full amplitude peaks above its steady level at the
+  edge by 0.1 to 0.4 dB at 2500 Hz, 0.4 to 1.2 dB at 800-1000 Hz, 1.0 to
+  3.5 dB at 300 Hz and 1.1 to 4.8 dB at 200 Hz: largest near the low band
+  edge. A 16-carrier burst shows no edge excess over its own mid-burst
+  peaks. Under `rig` that spike is
   part of the modem's PEP, so a hard-keyed constant-envelope modem
   calibrates to a lower drive than under `legacy`, by up to that amount.
   That is the realistic result, and it is a difference between modems that

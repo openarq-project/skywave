@@ -301,8 +301,17 @@ def require_txgain_or_die(modem, env=None):
     (campaign_pep does); run one of those with SIM_TX_CHAIN=rig and every row
     would carry the legacy gain under a tx_chain=rig label."""
     chain = resolved_tx_chain(env)
+    said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
+    if "TXGAIN" in os.environ and said and said != chain:
+        # The other direction: a gain declared for one chain must not drive a
+        # cell on another (a mixed spec, or a leftover SKYW_TXGAIN_CHAIN).
+        raise SystemExit(
+            f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is declared for "
+            f"SKYW_TXGAIN_CHAIN={said} but this run resolves to the {chain} "
+            f"transmit chain. One pinned gain cannot serve two chains: unset "
+            f"TXGAIN (the runner reads each chain's calibration), or run the "
+            f"chains separately.")
     if "TXGAIN" in os.environ and chain != "legacy":
-        said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
         if said != chain:
             raise SystemExit(
                 f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is pinned by the caller "
@@ -388,7 +397,8 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
                 continue
             ran.add(tx_chain_col(d))
             rp = calib_peak(d)
-            print(f"  [{label}] {sfx}: robust_peak={rp:.0f} "
+            print(f"  [{label}] {sfx}: "
+                  f"{'pa_in_peak' if 'pa_in_robust_peak' in d else 'robust_peak'}={rp:.0f} "
                   f"({20 * math.log10(max(rp, 1) / 32767):+.1f} dBFS)  "
                   f"papr={d.get('papr_robust_db', 0):.1f} dB", flush=True)
             if rp > peak:
@@ -757,8 +767,12 @@ def cell_env(cell):
     return env
 
 
-def open_corpus(out, cols):
+def open_corpus(out, cols, required=()):
     """Open the corpus CSV for append and return (file, DictWriter).
+
+    `required`: columns this run cannot do without. If an existing file's header
+    lacks one, refuse instead of dropping it (a rig row appended to a corpus with
+    no tx_chain column would be indistinguishable from the legacy rows around it).
 
     A new or empty file gets the current header. An existing file keeps ITS
     header: a resumed campaign whose file predates a column would otherwise
@@ -771,6 +785,13 @@ def open_corpus(out, cols):
             have = next(csv.reader(f), [])
         if have and have != list(cols):
             missing = [c for c in cols if c not in have]
+            lost = [c for c in required if c in missing]
+            if lost:
+                raise SystemExit(
+                    f"sweep_runner: {out} was started with an older column set that "
+                    f"has no {', '.join(lost)} column, and this run needs it (a "
+                    f"non-legacy transmit chain must be recorded per row). Write to "
+                    f"a new file.")
             print(f"sweep_runner: {out} was started with an older column set; "
                   f"appending in ITS format (dropping {', '.join(missing) or 'nothing'}"
                   ") so the file stays rectangular", flush=True)
@@ -1187,8 +1208,10 @@ def main():
     # A cell may pick its own transmit chain through `env`, and each chain has its
     # own calibration file. Check every distinct chain NOW: the per-cell check in
     # modem_txgain is the backstop, not the place to find out at cell 40.
-    for chain_env in {resolved_tx_chain(cell_env(c)): cell_env(c) for c in cells}.values():
-        require_txgain_or_die(modem, chain_env)
+    by_chain = {resolved_tx_chain(cell_env(c)): cell_env(c) for c in cells}
+    for chain, chain_env in by_chain.items():
+        if chain != resolved_tx_chain():           # that one was checked just above
+            require_txgain_or_die(modem, chain_env)
     # Basename-collision fail-fast (owner review, FRINGE campaign, 2026-07-26): a cell
     # list where two (cell, rep) pairs agree on tag/sigma/watterson/payload/rep but
     # differ only by an unlabeled knob (atten_db was the case that surfaced this) write
@@ -1212,7 +1235,8 @@ def main():
     # (e.g. crossmodem_launch.sh's smoke gate does `: > "$SMOKE_CSV"`) leaves a
     # 0-byte file that os.path.exists() sees as "already there", so the header
     # never gets written and every downstream DictReader silently sees zero rows.
-    fcsv, writer = open_corpus(out, cols)
+    fcsv, writer = open_corpus(
+        out, cols, required=("tx_chain",) if set(by_chain) - {"legacy"} else ())
     n = sum(len(rep_range(c)) for c in cells)
     # Drop the versioned schema + provenance sidecar next to the corpus. Idempotent,
     # so a resumed run refreshes it. External consumers read_manifest()/read_corpus() it.

@@ -290,8 +290,10 @@ def main(argv=None):
     # was overridden, so it goes with it (an --alc typed on the command line is
     # still refused below).
     given = sys.argv[1:] if argv is None else [str(v) for v in argv]
-    if (a.tx_chain != "rig" and "alc" in from_profile
-            and not any(v == "--alc" or v.startswith("--alc=") for v in given)):
+    # (argparse also accepts the unambiguous abbreviation --al)
+    typed_alc = any(len(k) >= 4 and "--alc".startswith(k)
+                    for k in (v.split("=", 1)[0] for v in given))
+    if a.tx_chain != "rig" and "alc" in from_profile and not typed_alc:
         a.alc = None
     Fs = a.Fs
     rng = np.random.default_rng(a.seed)

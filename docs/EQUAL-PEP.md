@@ -67,7 +67,10 @@ The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
 itself (a launcher that reads the calibration file and exports it, or a deliberate
 drive), then under `rig` it must also set `SKYW_TXGAIN_CHAIN=rig` to say the number
 is meant for that chain. Without it the run stops, because the likeliest cause is a
-launcher still exporting the legacy file's gain.
+launcher still exporting the legacy file's gain. The declaration is checked both
+ways: a gain declared for `rig` will not drive a legacy cell either, so one pinned
+gain cannot serve a spec that mixes chains. This check comes before the
+`EQUAL_GAIN` and `SKYW_ALLOW_UNCALIBRATED` escapes.
 
 Under `rig` the calibration scales the envelope peak at the PA **input**
 (`pa_in_robust_peak` in the statistics), not the output peak. The output is capped

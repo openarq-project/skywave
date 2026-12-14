@@ -156,3 +156,9 @@ def test_profile_agc_reaches_the_preset_channel_sim_runs(tmp_path):
     for spelled in ("true", '"on"', '"Yes"', '"1"', "1"):
         prof = cp.load_profile(_write(tmp_path, f"[rx]\nagc = {spelled}\n"))
         assert cp.to_sim_env(prof) == {"SIM_RX_AGC": "1"}, spelled
+
+
+def test_profile_agc_off_spellings_mean_no_agc(tmp_path):
+    for spelled in ('"off"', '"false"', '"no"', '"0"', "false", "0"):
+        prof = cp.load_profile(_write(tmp_path, f"[rx]\nagc = {spelled}\n"))
+        assert "SIM_RX_AGC" not in cp.to_sim_env(prof), spelled

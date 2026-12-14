@@ -21,7 +21,8 @@ external consumer configures. Deliberately EXCLUDED for now (still parsed by cha
 directly): the FM port (SIM_FM_*), pure instrumentation (NP_STATS/SIM_TXDUMP/SIM_KEYLOG/
 SIM_VERBOSE), the transport/clock layer (SIM_TRANSPORT/SIM_SOCK_*/SIM_CLOCK -- that is the
 transport_profile module's domain), and the fine second-order sub-knobs (AGC attack/release,
-QRM spread/sweep, ALC settle, FOFF ramp, clock slack, fade xfade). ChannelConfig covers a
+QRM spread/sweep, ALC settle, FOFF ramp, clock slack, fade xfade, the envelope PA's
+SIM_PA_SIDEBAND). ChannelConfig covers a
 superset of every knob the channel_profile module maps.
 """
 import os
@@ -44,6 +45,7 @@ class ChannelConfig:
     # ---- TX nonlinearity ----
     pa_p: float = 0.0               # SIM_PA_P       Rapp soft-PA sharpness (0 = off)
     pa_vsat: float = 32767.0        # SIM_PA_VSAT
+    tx_chain: str = "legacy"        # SIM_TX_CHAIN   legacy | rig (filter -> ALC -> envelope PA)
     alc_db: float = 0.0             # SIM_ALC_OVERSHOOT_DB
     alc_preset: str = "off"         # SIM_ALC_PRESET
     # ---- RX chain ----
@@ -98,6 +100,7 @@ class ChannelConfig:
     ENV = {
         "nch": "SIM_NCH", "gain": "TXGAIN", "sigma": "SIGMA", "seed": "SEED",
         "block": "SIM_BLOCK", "pa_p": "SIM_PA_P", "pa_vsat": "SIM_PA_VSAT",
+        "tx_chain": "SIM_TX_CHAIN",
         "alc_db": "SIM_ALC_OVERSHOOT_DB", "alc_preset": "SIM_ALC_PRESET",
         "rx_pad_db": "SIM_RX_PAD_DB", "rx_agc_mode": "SIM_RX_AGC",
         "rig_bpf": "SIM_RIG_BPF", "rig_order": "SIM_RIG_ORDER",
@@ -139,6 +142,7 @@ class ChannelConfig:
             nch=i("SIM_NCH", 2), gain=gain, sigma=sigma, seed=seed,
             block=i("SIM_BLOCK", 1024),
             pa_p=f("SIM_PA_P", 0), pa_vsat=f("SIM_PA_VSAT", 32767),
+            tx_chain=lo("SIM_TX_CHAIN", "legacy", "legacy"),
             alc_db=f("SIM_ALC_OVERSHOOT_DB", 0), alc_preset=lo("SIM_ALC_PRESET", "off", "off"),
             rx_pad_db=f("SIM_RX_PAD_DB", -12), rx_agc_mode=lo("SIM_RX_AGC", "0", "0"),
             rig_bpf=lo("SIM_RIG_BPF", "data", "off"), rig_order=i("SIM_RIG_ORDER", 6),

@@ -20,6 +20,7 @@ from skywave.channel_config import ChannelConfig
 FIELD_TO_GLOBAL = {
     "nch": "NCH", "gain": "GAIN", "sigma": "SIGMA", "seed": "SEED", "block": "BLOCK",
     "pa_p": "PA_P", "pa_vsat": "PA_VSAT", "alc_db": "ALC_DB", "alc_preset": "ALC_PRESET",
+    "tx_chain": "TX_CHAIN",
     "rx_pad_db": "RX_PAD_DB", "rx_agc_mode": "RX_AGC_MODE", "rig_bpf": "RIG_BPF",
     "rig_order": "RIG_ORDER", "watterson": "WATTERSON", "fade_doppler_hz": "FADE_DOPPLER",
     "fade_delay_ms": "FADE_DELAY", "fade_dur_s": "FADE_DUR_S",
@@ -38,6 +39,7 @@ RICH = {
     # channel_sim (runtime resolution), which ChannelConfig keeps raw; that path is
     # checked separately in test_alc_preset_is_raw_parse.
     "SIM_PA_P": "2.5", "SIM_PA_VSAT": "30000", "SIM_ALC_OVERSHOOT_DB": "3",
+    "SIM_TX_CHAIN": "RIG",
     "SIM_RX_PAD_DB": "-6", "SIM_RX_AGC": "data",
     "SIM_RIG_BPF": "voice", "SIM_RIG_ORDER": "4", "SIM_WATTERSON": "POOR",
     "SIM_FADE_DOPPLER_HZ": "1.0", "SIM_FADE_DELAY_MS": "2.0", "SIM_FADE_DUR_S": "600",

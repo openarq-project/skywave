@@ -18,6 +18,7 @@ untouched, compare against 506047d on that same box before suspecting the
 chain.
 """
 import hashlib
+import json
 import importlib
 import os
 
@@ -132,3 +133,302 @@ def test_legacy_chain_digest_is_pinned(name):
     got, ab = _digest(env, driver)
     assert ab.rig_tx is not None, "the pin must run with the TX rig filter ON"
     assert got == want, f"legacy TX chain output moved ({name})"
+
+
+@pytest.mark.parametrize("name", sorted(LEGACY_PINS))
+def test_explicit_legacy_is_the_unset_chain(name):
+    env, driver, want = LEGACY_PINS[name]
+    got, ab = _digest(dict(env, SIM_TX_CHAIN="legacy"), driver)
+    assert ab.pa is None
+    assert got == want
+
+
+# ============================================================ SIM_TX_CHAIN=rig
+from scipy.signal import butter, sosfilt                       # noqa: E402
+
+from test_envelope_pa import (am_am, band_noise, fft_analytic,  # noqa: E402
+                              inband_power, wanted_sideband)
+
+RIG = {"SIM_TX_CHAIN": "rig"}
+DATA_BAND = (150.0, 2900.0)
+
+
+def tx_only_link(cs, **kw):
+    """A->B link with the TX rig filter and NO RX filter, so the output is the
+    transmitted signal itself (sigma 0, no fade)."""
+    eff = cs.build_channel_effects()
+    assert not isinstance(eff, int)
+    return make_link(cs, rig_tx=eff.rig_ab_tx, fx=eff.fx_ab, **kw)
+
+
+def drive(link, cs, mono):
+    """Feed a mono float signal block by block; returns the mono output as float."""
+    out = []
+    for k in range(0, len(mono) - cs.BLOCK + 1, cs.BLOCK):
+        blk = np.round(mono[k:k + cs.BLOCK]).astype("<i2")
+        for c in range(cs.NCH):
+            link.xin[c::cs.NCH] = blk
+        link.process()
+        link.nblocks += 1
+        out.append(link.xout[0::cs.NCH].astype(np.float64))
+    return np.concatenate(out)
+
+
+def rig_reference(cs, x_int, gain, vsat, p):
+    """The rig-order chain written out offline and without the sim's stages:
+    gain -> Butterworth data filter -> FFT analytic signal -> AM/AM on the envelope.
+    Returns (x_filtered, w) with w the complex PA output (the RF signal at baseband)."""
+    sos = butter(cs.RIG_ORDER, DATA_BAND, btype="band", fs=cs.FS, output="sos")
+    xf = sosfilt(sos, x_int.astype(np.float64) * gain)
+    z = fft_analytic(xf)
+    return xf, z * am_am(np.abs(z), vsat, p)
+
+
+def test_rig_chain_is_filter_then_envelope_pa():
+    """The accuracy property the knob exists for. Wideband input, overdriven 6 dB
+    into a hard limit at VSAT, data rig filter. The Link's output must match the
+    offline rig-order model (filter BEFORE the PA, PA on the envelope), the RF
+    envelope must stay at or under VSAT, and the reported peak must be that RF
+    envelope."""
+    vsat, gain = 16000.0, 2.0
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain,
+                      SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0", SIM_STATS_SKIP_BLOCKS="0")
+    link = tx_only_link(cs)
+    x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    y = drive(link, cs, x)
+    _xf, w = rig_reference(cs, x, gain, vsat, 0.0)
+    assert np.max(np.abs(w)) <= vsat * (1 + 1e-12)
+    assert link.pa.nover > 0.02 * len(x), "the test must actually drive the limiter"
+    y_ref = wanted_sideband(w).real
+    d, edge = link.pa.gdelay, cs.FS // 2
+    ya, yr = y[d + edge:-edge], y_ref[edge:-edge - d]
+    err_db = 10 * np.log10(np.sum((ya - yr) ** 2) / np.sum(yr ** 2))
+    assert err_db < -40.0, f"Link output is {err_db:.1f} dB from the rig-order model"
+    assert link.robust_peak <= vsat * (1 + 1e-12)
+    assert abs(20 * np.log10(link.robust_peak / np.max(np.abs(w)))) < 0.1
+
+
+def test_legacy_chain_emits_more_than_the_peak_it_reports():
+    """The same input through the legacy order: clip at the rail, THEN filter. The
+    filter regrows the peaks, so the emitted envelope exceeds the clip level while
+    the TX stats (taken before the filter) still report the clip level. This is the
+    defect: the equal-PEP calibration point is not what leaves the rig."""
+    cs = load_shipped(TXGAIN="4.0", SIM_RX_PAD_DB="-12", SIM_LINK_DELAY_MS="0",
+                      SIM_STATS_SKIP_BLOCKS="0")
+    link = tx_only_link(cs)
+    x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    y = drive(link, cs, x) / cs.RX_PAD                  # undo the pad: the emitted level
+    assert link.nrail == 0, "the pad must keep the regrown peaks off the RX rail"
+    emitted = np.max(np.abs(fft_analytic(y))[cs.FS // 2:-cs.FS // 2])
+    assert link.robust_peak <= 32768.0
+    over_db = 20 * np.log10(emitted / link.robust_peak)
+    assert over_db > 1.0, f"legacy emitted envelope is only {over_db:+.2f} dB over its report"
+
+
+def test_rig_filter_runs_once_and_the_linear_chain_is_a_delay():
+    """Below VSAT the rig chain is the TX filter followed by the PA's delay,
+    exactly: a second pass through the filter, or a PA that is not transparent,
+    would both show here."""
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0")
+    link = tx_only_link(cs)
+    x = np.round(band_noise(cs.FS, 100, 3400, 1.0, seed=9, rms=2000.0))
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    y = drive(link, cs, x)
+    ref = cs.RigBPF(*DATA_BAND, cs.RIG_ORDER, cs.FS)
+    xf = np.concatenate([ref.process(x[k:k + cs.BLOCK]) for k in range(0, len(x), cs.BLOCK)])
+    d = link.pa.gdelay
+    # the output is int16 (truncated toward zero), so allow one LSB
+    assert np.max(np.abs(y[d:] - xf[:-d])) <= 1.0
+    assert link.nclip == 0
+
+
+def test_rig_carries_the_signal_past_the_tx_rail():
+    """With the PA at full scale and overdriven, the wanted-sideband audio exceeds
+    32767 (the RF envelope does not). It must reach the receiver unclipped: the
+    legacy int16 clip in tx_shape would put back the sample clipping this chain
+    removes. The RX pad brings it under the output rail, as it does a fade-up."""
+    gain = 4.0
+    cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_LINK_DELAY_MS="0",
+                      SIM_STATS_SKIP_BLOCKS="0")
+    assert cs.PA_VSAT == 32767.0 and cs.RX_PAD_DB == -12.0
+    link = tx_only_link(cs)
+    x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
+    assert np.max(np.abs(x)) < 32767                    # the INPUT fits int16
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    y = drive(link, cs, x) / cs.RX_PAD
+    _xf, w = rig_reference(cs, x, gain, 32767.0, 0.0)
+    y_ref = wanted_sideband(w).real
+    d, edge = link.pa.gdelay, cs.FS // 2
+    ya, yr = y[d + edge:-edge], y_ref[edge:-edge - d]
+    assert np.max(np.abs(yr)) > 32767.0 * 1.05, "the reference must exceed the rail"
+    assert link.nrail == 0
+    assert 10 * np.log10(np.sum((ya - yr) ** 2) / np.sum(yr ** 2)) < -40.0
+    assert link.robust_peak <= 32767.0 * (1 + 1e-12)
+
+
+def test_rig_stats_report_the_rf_envelope_and_name_the_chain(tmp_path):
+    stats = str(tmp_path / "np")
+    vsat = 16000.0
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, SIM_PA_P="2", TXGAIN="2.0",
+                      SIM_STATS_SKIP_BLOCKS="0", SIM_NCH="2")
+    link = tx_only_link(cs, stats_path=stats)
+    x = np.round(band_noise(cs.FS, 300, 2700, 1.0, seed=7, rms=4000.0))
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    drive(link, cs, x)
+    link.write_stats()
+    d = json.load(open(stats))
+    assert d["tx_chain"] == "rig"
+    assert d["pa"] == "env-rapp(p=2)@16000,ssb,delay=8.0ms"
+    assert d["peak_ref"] == "rf_envelope"
+    assert 0.9 * vsat < d["robust_peak"] < vsat, "Rapp approaches VSAT, never reaches it"
+    # clip_frac is a fraction of samples whatever the cable channel count
+    assert d["clip_frac"] == pytest.approx(link.pa.nover / len(x))
+    assert 0.0 < d["clip_frac"] < 1.0
+
+
+def test_legacy_stats_carry_no_rig_keys(tmp_path):
+    stats = str(tmp_path / "np")
+    cs = load_shipped()
+    link = tx_only_link(cs, stats_path=stats)
+    drive(link, cs, np.full(cs.BLOCK * 4, 5000.0))
+    link.write_stats()
+    d = json.load(open(stats))
+    assert not {"tx_chain", "pa", "peak_ref", "txdump_clipped"} & set(d)
+
+
+def test_rig_txdump_is_clipped_not_wrapped(tmp_path):
+    dump = str(tmp_path / "tx")
+    cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN="4.0", SIM_TXDUMP=dump, SIM_NCH="1")
+    link = tx_only_link(cs)
+    x = np.round(band_noise(cs.FS, 100, 3400, 2.0, seed=7, rms=4000.0))
+    x = x[:len(x) // cs.BLOCK * cs.BLOCK]
+    drive(link, cs, x)
+    link.txdump.flush()
+    got = np.fromfile(dump + ".a", dtype="<i2").astype(np.float64)
+    assert link.txdump_clipped > 0, "this drive must exceed the int16 dump range"
+    assert int(np.count_nonzero(np.abs(got) >= 32767)) >= link.txdump_clipped
+    # a wrap would show as a full-scale sign flip between neighbours
+    assert np.max(np.abs(np.diff(got))) < 40000
+
+
+# ------------------------------------------------------------------ refusals
+def test_unknown_tx_chain_refuses_to_load():
+    with pytest.raises(SystemExit) as e:
+        load_shipped(SIM_TX_CHAIN="rigg")
+    assert "SIM_TX_CHAIN" in str(e.value)
+    load_shipped()                                     # leave a loadable module behind
+
+
+def test_unknown_pa_sideband_refuses_to_load():
+    with pytest.raises(SystemExit) as e:
+        load_shipped(SIM_TX_CHAIN="rig", SIM_PA_SIDEBAND="usb")
+    assert "SIM_PA_SIDEBAND" in str(e.value)
+    load_shipped()
+
+
+@pytest.mark.parametrize("env,needle", [
+    ({"SIM_TX_CHAIN": "rig", "SIM_FM_PORT": "micspk", "SIM_RIG_BPF": "off"}, "SIM_FM_PORT"),
+    ({"SIM_TX_CHAIN": "rig", "SIM_FM_PORT": "data9600"}, "SIM_FM_PORT"),
+    ({"SIM_TX_CHAIN": "rig", "SIM_COMPLIANCE": "1"}, "SIM_COMPLIANCE"),
+    ({"SIM_PA_SIDEBAND": "fold"}, "SIM_TX_CHAIN=rig"),
+    ({"SIM_TX_CHAIN": "legacy", "SIM_PA_SIDEBAND": "ssb"}, "SIM_TX_CHAIN=rig"),
+], ids=["fm-micspk", "fm-data9600", "compliance", "sideband-unset", "sideband-legacy"])
+def test_rig_config_conflicts_refuse_to_start(env, needle, capsys):
+    cs = load_shipped(**env)
+    assert cs.build_channel_effects() == 2
+    err = capsys.readouterr().err
+    assert needle in err and "SIM_TX_CHAIN" in err
+
+
+def test_rig_banner_names_the_chain_and_legacy_banner_is_unchanged(capsys):
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_P="2", SIM_PA_SIDEBAND="fold",
+                      SIM_ALC_PRESET="modern")
+    eff = cs.build_channel_effects()
+    assert eff.rig_desc == ("rig_bpf=data(150-2900Hz,ord6) tx_chain=rig(bpf>alc>pa) "
+                            "pa=env-rapp(p=2)@32767,dsb-fold,delay=5.3ms")
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_RIG_BPF="off")
+    assert cs.build_channel_effects().rig_desc == (
+        "rig_bpf=off tx_chain=rig(pa) pa=env-hard@32767,ssb,delay=8.0ms")
+    cs = load_shipped()
+    assert cs.build_channel_effects().rig_desc == "rig_bpf=data(150-2900Hz,ord6)"
+
+
+# ------------------------------------------------------------------ keying
+def test_rig_ptt_delivers_the_whole_burst_tail():
+    """Under PTT the key edge is not delayed but the signal is, by the TX filter
+    and the PA (8 ms). The hang tail has to carry the burst's last samples. Same
+    burst through a half-duplex PTT link and a full-duplex one: once RF is up the
+    two outputs must be identical to the end of the tail."""
+    burst = np.round(band_noise(48000, 300, 2700, 0.5, seed=11, rms=6000.0))
+    outs = {}
+    for name, hd in (("hd", "1"), ("fd", "0")):
+        cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_P="2", SIM_HALF_DUPLEX=hd,
+                          SIM_PTT="1", SIM_TR_KEY_MS="0", SIM_RX_PAD_DB="0",
+                          SIM_LINK_DELAY_MS="3")
+        ab, _ba, ptt = built_pair(cs)
+        nb = len(burst) // cs.BLOCK                    # whole blocks of burst
+        out = []
+        for k in range(nb + 12):
+            ptt.a = k < nb                             # PTT drops with the last sample
+            blk = burst[k * cs.BLOCK:(k + 1) * cs.BLOCK] if k < nb else np.zeros(cs.BLOCK)
+            for c in range(cs.NCH):
+                ab.xin[c::cs.NCH] = blk.astype("<i2")
+            ab.process()
+            ab.nblocks += 1
+            out.append(ab.xout[0::cs.NCH].copy())
+        outs[name] = np.concatenate(out)
+        tail = outs[name][nb * cs.BLOCK:]
+        chain_delay = ab.pa.gdelay + cs.LINK_DELAY_SAMP
+        assert np.max(np.abs(tail[:chain_delay])) > 500, "the tail carries signal"
+    assert np.array_equal(outs["hd"], outs["fd"]), "half-duplex PTT cut the burst"
+
+
+def test_rig_warns_when_the_hang_cannot_cover_the_chain_delay(capsys):
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_PTT="1",
+                      SIM_BLOCK="64", SIM_HANG_MS="2")
+    assert not isinstance(cs.build_channel_effects(), int)
+    assert "SIM_HANG_MS" in capsys.readouterr().err
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_PTT="1")
+    cs.build_channel_effects()
+    assert "SIM_HANG_MS" not in capsys.readouterr().err
+
+
+def test_rig_vox_keys_on_the_pa_output():
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1")
+    ab, _ba, _ptt = built_pair(cs)
+    x = np.round(band_noise(cs.FS, 300, 2700, 0.5, seed=11, rms=6000.0))
+    for k in range(0, len(x) - cs.BLOCK + 1, cs.BLOCK):
+        for c in range(cs.NCH):
+            ab.xin[c::cs.NCH] = x[k:k + cs.BLOCK].astype("<i2")
+        ab.process()
+        ab.nblocks += 1
+    assert ab.key_bursts == 1 and ab.keyed_blocks >= 20
+
+
+def test_rig_runs_in_the_lockstep_order_and_repeats():
+    env = dict(LEGACY_PINS["lockstep_ptt"][0], **RIG)
+    d1, ab, ba = digest_lockstep(load_shipped(**env))
+    d2, _, _ = digest_lockstep(load_shipped(**env))
+    assert d1 == d2 and d1 != LEGACY_PINS["lockstep_ptt"][2]
+    assert ab.pa is not None and ba.pa is not None and ab.pa is not ba.pa
+
+
+@pytest.mark.parametrize("fs,nch", [(8000, 1), (48000, 1), (48000, 2)])
+def test_rig_runs_at_each_cable_rate(fs, nch):
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS=fs, SIM_NCH=nch, SIM_PA_P="2")
+    link = tx_only_link(cs)
+    x = np.round(band_noise(fs, 300, 2700, 2.0, seed=3, rms=6000.0))
+    y = drive(link, cs, x[:len(x) // cs.BLOCK * cs.BLOCK])
+    assert abs(link.pa.delay_ms - 8.0) < 0.2
+    assert np.std(y[fs // 2:]) > 100
+
+
+def test_channel_api_builds_the_rig_chain():
+    from skywave.channel import Channel
+    from skywave.channel_config import ChannelConfig
+    ch = Channel(ChannelConfig(tx_chain="rig", pa_p=2.0))
+    assert ch._link.pa is not None and ch._link.pa.p == 2.0
+    ch.process(np.zeros(ch.nsamp, dtype="<i2"))
+    assert Channel(ChannelConfig())._link.pa is None

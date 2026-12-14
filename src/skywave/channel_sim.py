@@ -10,6 +10,8 @@ playbacks, and applies the on-air transform in between:
     B_TX (cap plughw:4,1) --/                 \\-> A_RX (play plughw:3,0)
 
 Per direction the channel is:  level(gain->PEP clip) -> [fade] -> [delay] -> +AWGN.
+(The transmit side in full, and its two orders -- the default `legacy` and the
+real-transmitter order SIM_TX_CHAIN=rig -- are described at SIM_TX_CHAIN below.)
 Half-duplex keying/collision, link delay and Watterson fade are added in later phases;
 PHASE 0 is a behavior-equivalent passthrough of the current dual-pipe AWGN rig
 (B_RX = clip(gain*A_TX)+noise, A_RX = clip(gain*B_TX)+noise), so it is a pure regression.
@@ -208,6 +210,56 @@ STATS_SKIP_BLOCKS = int(os.environ.get("SIM_STATS_SKIP_BLOCKS", "8").strip() or 
 # finds each waveform's max average power within the 2.8 kHz mask). p≈2-3 ≈ a typical SSB PA.
 PA_P = float(os.environ.get("SIM_PA_P", "0").strip() or "0")
 PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
+# SIM_TX_CHAIN: the ORDER of the transmit chain, and which PA model runs in it.
+#   legacy (default)  gain -> ALC -> PA on audio samples -> int16 rail -> TX stats
+#                     -> keying, and only then the TX rig filter (in deliver_block).
+#                     Every corpus so far ran this; unset stays byte-identical.
+#   rig               gain -> TX rig filter -> ALC -> envelope PA -> TX stats ->
+#                     keying. The order of a real SSB transmitter: the exciter's
+#                     sideband filter comes first, the ALC acts on the filtered
+#                     signal, the PA is last. See Link._tx_shape_rig.
+# What legacy gets wrong (found 2026-12-14): its PA sees peaks the filter would have
+# removed, the filter then removes the PA's distortion and regrows the peaks past the
+# PA ceiling, so the TX stats (the equal-PEP calibration point) report a peak the rig
+# does not emit; and its PA curve acts on |sample|, which makes in-band harmonics and
+# sum products an RF PA cannot make. Under `rig`:
+#   * SIM_PA_P=0 is a hard limit of the RF ENVELOPE at SIM_PA_VSAT; >0 is Rapp on the
+#     envelope (rig_effects.EnvelopePA). SIM_PA_VSAT is honoured in both cases
+#     (legacy ignores it when SIM_PA_P=0 and clips at the int16 rail).
+#   * the PA delays the signal 8.0 ms (two FIR Hilbert transformers; 5.3 ms with
+#     SIM_PA_SIDEBAND=fold). VOX keying follows the delayed signal; a PTT edge is
+#     not delayed, and the hang tail (SIM_HANG_MS) carries the burst's last samples.
+#   * the TX stats peak/robust_peak are the RF envelope peak at the PA output (the
+#     PEP), not a sample peak, and clip_frac counts envelope samples over VSAT. A
+#     TXGAIN calibrated under legacy is not a calibration for rig, and vice versa.
+#   * there is no int16 clip on the TX side: the audio of the wanted sideband may
+#     exceed VSAT (the RF envelope cannot), and is carried in float like a fade-up.
+# Refused with the FM port (it owns the TX filter slot and has its own limiter) and
+# with SIM_COMPLIANCE (the reference channel has no radio filters).
+TX_CHAINS = ("legacy", "rig")
+TX_CHAIN = (os.environ.get("SIM_TX_CHAIN", "legacy").strip().lower() or "legacy")
+if TX_CHAIN not in TX_CHAINS:
+    raise SystemExit(f"channel_sim: unknown SIM_TX_CHAIN='{TX_CHAIN}' "
+                     f"(use {'|'.join(TX_CHAINS)})")
+# SIM_PA_SIDEBAND (rig only): what the envelope PA hands on as audio.
+#   ssb (default)  only the wanted sideband of the PA's distortion. Products that
+#                  fall below the suppressed carrier are splatter in the opposite
+#                  sideband: transmitted, but rejected by the far receiver.
+#   fold           the plain real part Re{z g}, which folds those products back
+#                  into the passband (codec2 `ch --clip` does this). It overstates
+#                  in-band distortion by a waveform-dependent 0.1-1.0 dB; kept for
+#                  comparison with instruments that fold.
+PA_SIDEBANDS = ("ssb", "fold")
+PA_SIDEBAND = os.environ.get("SIM_PA_SIDEBAND", "").strip().lower()
+if PA_SIDEBAND and PA_SIDEBAND not in PA_SIDEBANDS:
+    raise SystemExit(f"channel_sim: unknown SIM_PA_SIDEBAND='{PA_SIDEBAND}' "
+                     f"(use {'|'.join(PA_SIDEBANDS)})")
+
+
+def make_envelope_pa():
+    """One direction's envelope PA for SIM_TX_CHAIN=rig, from the PA knobs."""
+    from skywave import rig_effects
+    return rig_effects.EnvelopePA(FS, PA_VSAT, PA_P, sideband=PA_SIDEBAND != "fold")
 # RX pad: fixed gain applied to signal+noise
 # TOGETHER immediately before the int16 cast. Models the real practice of
 # setting RX audio output with headroom below ADC full scale; SNR-invariant by
@@ -916,6 +968,11 @@ class Link:
                                        # is set)
         self.keylog = open(KEYLOG + "." + src_name, "w", buffering=1) if KEYLOG else None
         self.txdump = open(TXDUMP + "." + src_name, "wb") if TXDUMP else None
+        # SIM_TX_CHAIN=rig: this direction's envelope PA (None = the legacy chain).
+        # Built here rather than passed in, so every way of making a Link (run_rig,
+        # SockLink, the in-process Channel, tests) gets the chain the knob names.
+        self.pa = make_envelope_pa() if TX_CHAIN == "rig" else None
+        self.txdump_clipped = 0       # rig: dump samples clipped to int16 (see _tx_shape_rig)
         # preallocated, reused every block (no per-block allocation in the hot loop)
         self.inbuf = bytearray(NBYTES)
         self.inmv = memoryview(self.inbuf)
@@ -1010,7 +1067,12 @@ class Link:
         keying updates before either deliver gate reads the peer's flags — a
         consistent same-block snapshot instead of the wall rig's benign
         thread-race interleaving. Single-transport callers see the exact
-        statement order the old monolithic process() had."""
+        statement order the old monolithic process() had.
+
+        This is the LEGACY order (SIM_TX_CHAIN unset): the TX rig filter runs
+        later, in deliver_block. SIM_TX_CHAIN=rig takes `_tx_shape_rig`."""
+        if self.pa is not None:
+            return self._tx_shape_rig()
         w = self.work
         np.multiply(self.xin, self.gain, out=w)       # int16 * per-station drive -> float TX signal
         if self.fx is not None and self.fx.alc is not None:
@@ -1029,6 +1091,46 @@ class Link:
             self.txdump.write(w.astype("<i2").tobytes())  # exact pre-noise TX stream the stats see
         if HALF_DUPLEX:
             self._update_key(w)                       # publish this station's keying + T/R state
+        return w
+
+    def _tx_shape_rig(self):
+        """`tx_shape` in the order of a real SSB transmitter (SIM_TX_CHAIN=rig):
+
+            gain -> TX rig filter -> ALC -> envelope PA -> TX stats -> txdump -> keying
+
+        One RF path: the filter and the PA run on the mono signal (cable channel 0,
+        as deliver_block's stages do) and the result goes to every cable channel.
+        `deliver_block` skips the TX rig filter for this chain, so it runs once.
+
+        No int16 clip here. The PA bounds the RF ENVELOPE at VSAT; the audio of the
+        wanted sideband is a different thing and may exceed it (the opposite
+        sideband's splatter is part of the RF waveform but not of this audio), so
+        clipping samples at the rail would put back the artifact this chain
+        removes. The float signal goes on to the channel as a fade-up does, and the
+        RX pad + rail guard at the far end are the only int16 boundary.
+
+        The stats see the PA output: `peak`/`robust_peak` are the RF envelope peak
+        the PA reports (the PEP), rms/act_rms are of the transmitted audio."""
+        w = self.work
+        np.multiply(self.xin, self.gain, out=w)       # int16 * per-station drive -> float TX signal
+        if self.rig_tx is not None:                   # the exciter's sideband filter comes first
+            m = self.rig_tx.process(w[0::NCH])
+            for c in range(NCH):
+                w[c::NCH] = m
+        if self.fx is not None and self.fx.alc is not None:
+            self.fx.alc.process(w)                    # burst-onset overshoot, into the PA
+        m = self.pa.process(w[0::NCH])                # AM/AM on the RF envelope
+        for c in range(NCH):
+            w[c::NCH] = m
+        self.nclip = self.pa.nover * NCH              # envelope samples over VSAT, per cable sample
+        self._accum(w, self.pa.blk_env_peak)
+        if self.txdump is not None:
+            # int16 file: clip the COPY (a bare cast would wrap) and count it, so a
+            # dump that is not the float signal says so in the stats.
+            self.txdump_clipped += int(np.count_nonzero((w > 32767.0) | (w < -32768.0)))
+            self.txdump.write(np.clip(w, -32768.0, 32767.0).astype("<i2").tobytes())
+        if HALF_DUPLEX:
+            self._update_key(w)                       # VOX follows the PA output (delayed with it)
         return w
 
     def _atten_now(self):
@@ -1095,7 +1197,8 @@ class Link:
         # modem signal once and broadcast to all cable channels (one RF path), then bulk-delay.
         # Rig TX audio filter (the transmitting rig's SSB passband) shapes the signal BEFORE
         # the channel impairments, attenuating any carriers outside the rig's passband.
-        if self.rig_tx is not None:
+        # (SIM_TX_CHAIN=rig already ran it, ahead of the ALC and PA, in _tx_shape_rig.)
+        if self.rig_tx is not None and self.pa is None:
             m = self.rig_tx.process(w[0::NCH])
             for c in range(NCH):
                 w[c::NCH] = m
@@ -1338,9 +1441,14 @@ class Link:
             sys.stderr.write(f"channel_sim: [collision] t={t:.3f} end dur={dur:.3f}\n")
             sys.stderr.flush()
 
-    def _accum(self, w):
+    def _accum(self, w, rf_peak=None):
+        """TX-level stats over one block. `rf_peak` (SIM_TX_CHAIN=rig) is the RF
+        envelope peak the PA reports for the block; it replaces the sample peak,
+        which is only a lower bound on the PEP."""
         a = np.abs(w)
         m = float(a.max()) if a.size else 0.0
+        if rf_peak is not None:
+            m = rf_peak
         if m > self.peak:
             self.peak = m
         # robust_peak EXCLUDES the first STATS_SKIP_BLOCKS blocks: the snd-aloop/ALSA loopback
@@ -1415,6 +1523,18 @@ class Link:
                  "hang_blocks": HANG_BLOCKS, "block_ms": BLOCK_MS}
         if SIM_CLOCK == "virt_time":
             stats["virtual_s"] = VIRT_NOW_S    # drivers score virtual goodput off this
+        if self.pa is not None:
+            # Chain provenance (keys present only under SIM_TX_CHAIN=rig, so a
+            # legacy run's stats JSON stays byte-identical; a reader treats a
+            # missing tx_chain as "legacy"). peak_ref says what peak/robust_peak
+            # /papr_* are measured on: the calibration is not portable between
+            # the two chains.
+            stats["tx_chain"] = TX_CHAIN
+            stats["pa"] = self.pa.describe()
+            stats["pa_delay_ms"] = self.pa.delay_ms
+            stats["peak_ref"] = "rf_envelope"
+            if self.txdump is not None:
+                stats["txdump_clipped"] = int(self.txdump_clipped)
         if self.sigma_onset_blocks is not None:
             # Onset provenance (keys present only on the delayed link, so
             # every other link's stats JSON stays byte-identical).
@@ -1785,6 +1905,22 @@ def build_channel_effects():
         print(f"channel_sim: unknown SIM_FADE_FILTER='{FADE_FILTER}' "
               f"(use {'|'.join(_watt.FILTER_MODES)})", file=sys.stderr, flush=True)
         return 2
+    if PA_SIDEBAND and TX_CHAIN != "rig":
+        print("channel_sim: SIM_PA_SIDEBAND only applies to the envelope PA — "
+              "set SIM_TX_CHAIN=rig, or unset SIM_PA_SIDEBAND",
+              file=sys.stderr, flush=True)
+        return 2
+    if TX_CHAIN == "rig" and COMPLIANCE:
+        print("channel_sim: SIM_TX_CHAIN=rig is the SSB transmitter chain (TX "
+              "filter, ALC, PA); the SIM_COMPLIANCE reference channel has no "
+              "radio filters (App E E.4.3) — unset one of them",
+              file=sys.stderr, flush=True)
+        return 2
+    if TX_CHAIN == "rig" and FM_PORT != "off":
+        print("channel_sim: SIM_TX_CHAIN=rig is the SSB transmitter chain; "
+              "SIM_FM_PORT owns the TX filter slot and has its own limiter — "
+              "unset one of them", file=sys.stderr, flush=True)
+        return 2
     if COMPLIANCE:
         # App E reference-channel mode: explicit contradictions are config
         # errors; the DEFAULT rig BPF is superseded (with a banner note below).
@@ -1991,6 +2127,21 @@ def build_channel_effects():
         rig_ba_rx = RigBPF(lo, hi, RIG_ORDER, FS)
         label = "custom" if (RIG_LO and RIG_HI) else RIG_BPF
         rig_desc = f"rig_bpf={label}({lo:.0f}-{hi:.0f}Hz,ord{RIG_ORDER})"
+
+    if TX_CHAIN == "rig":
+        # Chain provenance in the banner (unset = the legacy banner, unchanged).
+        _pa = make_envelope_pa()                  # for its description; Links build their own
+        _order = ">".join((["bpf"] if rig_band is not None else [])
+                          + (["alc"] if ALC_DB else []) + ["pa"])
+        rig_desc += f" tx_chain=rig({_order}) pa={_pa.describe()}"
+        # A PTT edge is not delayed but the signal is (the PA's Hilbert delay, plus
+        # the filter's): the hang tail is what delivers a burst's last samples.
+        if HALF_DUPLEX and HANG_BLOCKS * BLOCK_MS < 2.0 * _pa.delay_ms:
+            print(f"channel_sim: WARNING SIM_HANG_MS={HANG_MS:g} "
+                  f"(= {HANG_BLOCKS} block(s), {HANG_BLOCKS * BLOCK_MS:.1f} ms) is "
+                  f"under twice the SIM_TX_CHAIN=rig PA delay ({_pa.delay_ms:.1f} "
+                  "ms): the end of each burst may be cut at unkey",
+                  file=sys.stderr, flush=True)
 
     # Per-direction effects bundles (independent state). Differential
     # knobs get opposite signs per direction; the impulsive-noise calibration is

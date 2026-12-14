@@ -8,17 +8,22 @@ if someone lands an accidentally-quadratic edit that eats the margin.
 import time
 
 import numpy as np
+import pytest
 
 from conftest import load_sim, make_link, feed, interleave
 
 
-def test_worst_config_p99_headroom():
+@pytest.mark.parametrize("chain", ["legacy", "rig"])
+def test_worst_config_p99_headroom(chain):
+    """`rig` adds the envelope PA's two FIR Hilbert convolutions per block:
+    about +0.07 ms on the development machine (2026-12-14, PA + rig filters only:
+    median 0.17 ms against 0.10 ms for legacy)."""
     from skywave import watterson
     from skywave import rig_effects as fxm
     from conftest import make_fx
     cs = load_sim(SIGMA=2000, SIM_HALF_DUPLEX=1, SIM_PA_P=2,
                   SIM_WATTERSON="poor", SIM_RIG_BPF="default",
-                  SIM_LINK_DELAY_MS=30)
+                  SIM_LINK_DELAY_MS=30, SIM_TX_CHAIN=chain)
     fade = watterson.WattersonChannel(cs.FS, 2.0, 1.5, 60.0, 1234)
     band = cs._resolve_rig_band()
     fx = make_fx(alc=fxm.AlcOvershoot(cs.FS, 6.0, 10.0, nch=cs.NCH),
@@ -44,4 +49,5 @@ def test_worst_config_p99_headroom():
     p99 = times[int(len(times) * 0.99)]
     budget = 1000.0 * cs.BLOCK / cs.FS
     # generous 4x-under-budget bar: fails only on a real regression, not CI noise
+    assert (link.pa is not None) == (chain == "rig")
     assert p99 < budget / 4.0, f"hot-path p99 {p99:.2f} ms vs budget {budget:.1f} ms"

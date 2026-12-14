@@ -25,6 +25,8 @@ Schema (all keys optional; unset -> the consumer's own default):
                env (quiet|rural|residential|city, P.372)  ·  band_mhz  ·  impulsive_vd_db
     [offset]   freq_hz  ·  clock_ppm
     [tx]       drive (== TXGAIN)  ·  pa_rapp_p  ·  alc_db
+               chain (legacy | rig: TX filter -> ALC -> envelope PA, the order of a
+               real SSB rig; a drive calibrated for one chain is not valid for the other)
     [rx]       rig_bpf (off|data|voice|...)  ·  pad_db  ·  agc (data|voice)
     [qrm]      occupancy  ·  inr_db
     [link]     delay_ms  ·  tr_key_ms  ·  tr_unkey_ms
@@ -54,6 +56,7 @@ _MAP = {
     ("tx", "drive"): ("TXGAIN", float),
     ("tx", "pa_rapp_p"): ("SIM_PA_P", float),
     ("tx", "alc_db"): ("SIM_ALC_OVERSHOOT_DB", float),
+    ("tx", "chain"): ("SIM_TX_CHAIN", str),
     ("rx", "rig_bpf"): ("SIM_RIG_BPF", str),
     ("rx", "pad_db"): ("SIM_RX_PAD_DB", float),
     ("qrm", "occupancy"): ("SIM_QRM_OCC", float),

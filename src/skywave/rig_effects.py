@@ -196,6 +196,153 @@ class AlcOvershoot:
         return w
 
 
+def _kaiser_hilbert(ntaps, beta=5.0):
+    """Odd-length type-III FIR Hilbert transformer, Kaiser-windowed. Same ideal
+    taps as watterson._hilbert_fir (which the fade and FreqShift keep, Hamming);
+    the window differs because a PA is a nonlinearity. A gain error e in the
+    quadrature arm puts a ripple of relative size e on |z| at twice each tone
+    frequency, and g(|z|) turns that into harmonics a real RF PA does not make.
+    Measured 2026-12-14, 511 taps at 48 kHz, two tones 1.4x over VSAT: Hamming
+    leaves 3f1 / 2f1+f2 at -78 dB re one tone, Kaiser beta=5 below -89 dB, and
+    Kaiser is also flatter at the band edge (-0.04 vs -0.08 dB at 150 Hz).
+    Returns (h, group_delay_samples)."""
+    if ntaps % 2 == 0:
+        ntaps += 1
+    m = (ntaps - 1) // 2
+    n = np.arange(-m, m + 1)
+    h = np.zeros(ntaps)
+    odd = n % 2 != 0
+    h[odd] = 2.0 / (np.pi * n[odd])
+    h *= np.kaiser(ntaps, beta)
+    return h, m
+
+
+def envelope_pa_taps(fs, taps_48k=511):
+    """Hilbert length for EnvelopePA: `taps_48k` at 48 kHz, scaled with fs so the
+    low band edge (150 Hz, where the SSB data passband starts) stays inside the
+    transformer's flat region at any cable rate. 511 -> 85 taps at 8 kHz. The
+    group delay is the same 5.3 ms either way."""
+    n = max(15, int(round(taps_48k * fs / 48000.0)))
+    return n if n % 2 else n + 1
+
+
+class EnvelopePA:
+    """RF power amplifier acting on the ENVELOPE of an SSB signal (SIM_TX_CHAIN=rig).
+
+    An SSB transmitter's audio x(t) leaves the exciter as the RF signal
+    Re{z(t) e^(j wc t)}, with z the analytic signal of x. The PA compresses the
+    RF envelope |z|: its output in the fundamental zone is Re{z g(|z|) e^(j wc t)},
+    with g the AM/AM curve. Back at audio that is Re{z g(|z|)}:
+
+        z = x + j H[x]        (FIR Hilbert, state carried across blocks)
+        hard limit (p <= 0):  g = min(1, VSAT / |z|)
+        Rapp (p > 0):         g = 1 / (1 + (|z| / VSAT)^(2p))^(1/(2p))
+
+    This is what channel_sim's legacy PA and hfchan's legacy --pa-rapp are not:
+    they apply the same curve to |x|, sample by sample. A memoryless curve on a
+    real waveform makes every odd harmonic and sum product (3f, 2f1+f2, ...)
+    INSIDE the audio band, where an RF PA puts them near 3*wc and the output
+    network removes them. Only the difference products around the carrier
+    (2f1-f2, 3f1-2f2, ...) are real; this stage makes those and nothing else.
+    AM/PM is not modelled (the same acknowledged gap as the ALC).
+
+    The output is delayed by `gdelay` samples (5.3 ms at the default length).
+    Far below VSAT the stage is a pure delay: with the hard limit the output is
+    the delayed input bit for bit.
+
+    sideband=True (default) keeps only the WANTED sideband of the distortion.
+    z g(|z|) is not analytic: difference products below the suppressed carrier
+    (2f1-f2 < 0 whenever f2 > 2 f1) are real RF splatter in the OPPOSITE
+    sideband, which the far receiver's sideband filter rejects. Taking a plain
+    real part folds them back onto positive audio frequencies, inside the
+    passband. Measured 2026-12-14 (band-limited noise, Rapp p=2 and hard limit,
+    3-8 dB input backoff): the fold overstates the in-band distortion power by
+    0.5-0.7 dB for a 150-2900 Hz signal but only 0.13 dB for a 500-2500 Hz one,
+    so it is a bias that depends on the waveform under test. With sideband=True
+    the compression term d = z (1 - g) is projected onto positive frequencies
+    by a second, shorter Hilbert (`taps2`) and subtracted from the delayed
+    input:
+
+        y[n] = x[n - D1 - D2] - (Re d[n - D2] - H2[Im d][n]) / 2
+
+    Only d passes through the second transformer, so the linear signal is still
+    an exact delay and the extra error is confined to distortion products
+    within ~fs/taps2 of the carrier. sideband=False is the plain Re{z g}
+    (codec2 `ch --clip` and hfchan's AnalyticClip do this).
+
+    Counters (cumulative): `nover` = samples whose input envelope exceeded VSAT.
+    Per block: `blk_env_peak` = peak of the PA's output RF envelope |z| g, the
+    PEP of that block. It is bounded by VSAT by construction; the peak of the
+    real audio samples is only ever a lower bound on it.
+    """
+
+    def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None):
+        self.fs = fs
+        self.vsat = float(vsat)
+        if self.vsat <= 0.0:
+            raise ValueError("EnvelopePA needs VSAT > 0")
+        self.p = float(p)
+        self.h, self.gdelay1 = _kaiser_hilbert(taps or envelope_pa_taps(fs))
+        self.hist = np.zeros(len(self.h), dtype=np.float64)
+        self.sideband = bool(sideband)
+        self.gdelay2 = 0
+        if self.sideband:
+            self.h2, self.gdelay2 = _kaiser_hilbert(taps2 or envelope_pa_taps(fs, 255))
+            n2 = len(self.h2)
+            self.hist_di = np.zeros(n2, dtype=np.float64)   # Im d, the H2 input
+            self.hist_dr = np.zeros(n2, dtype=np.float64)   # Re d, delayed by D2
+            self.hist_x = np.zeros(n2, dtype=np.float64)    # x(n - D1), delayed by D2
+        self.gdelay = self.gdelay1 + self.gdelay2
+        self.nover = 0
+        self.blk_env_peak = 0.0
+
+    @property
+    def delay_ms(self):
+        return 1000.0 * self.gdelay / self.fs
+
+    def describe(self):
+        kind = f"rapp(p={self.p:g})" if self.p > 0 else "hard"
+        return (f"env-{kind}@{self.vsat:g},"
+                + ("ssb" if self.sideband else "dsb-fold")
+                + f",delay={self.delay_ms:.1f}ms")
+
+    def process(self, block):
+        """One mono float block in, the same length out (a new array)."""
+        n = len(block)
+        nh = len(self.h)
+        buf = np.concatenate((self.hist, block))
+        imag_full = np.convolve(buf, self.h, mode="valid")
+        base = nh - self.gdelay1
+        re = buf[base:base + n]
+        im = imag_full[base - self.gdelay1: base - self.gdelay1 + n]
+        self.hist[:] = buf[-nh:]
+        mag = np.hypot(re, im)
+        over = mag > self.vsat
+        self.nover += int(np.count_nonzero(over))
+        if self.p > 0:
+            g = np.power(1.0 + np.power(mag / self.vsat, 2.0 * self.p),
+                         -1.0 / (2.0 * self.p))
+        else:
+            g = np.where(over, self.vsat / np.maximum(mag, 1e-9), 1.0)
+        self.blk_env_peak = float((mag * g).max()) if n else 0.0
+        if not self.sideband:
+            return re * g
+        c = 1.0 - g                              # compression: exactly 0 where linear
+        n2 = len(self.h2)
+        b_i = np.concatenate((self.hist_di, im * c))
+        b_r = np.concatenate((self.hist_dr, re * c))
+        b_x = np.concatenate((self.hist_x, re))
+        hd_i = np.convolve(b_i, self.h2, mode="valid")
+        base2 = n2 - self.gdelay2
+        out = (b_x[base2:base2 + n]
+               - 0.5 * (b_r[base2:base2 + n]
+                        - hd_i[base2 - self.gdelay2: base2 - self.gdelay2 + n]))
+        self.hist_di[:] = b_i[-n2:]
+        self.hist_dr[:] = b_r[-n2:]
+        self.hist_x[:] = b_x[-n2:]
+        return out
+
+
 class RxAgc:
     """Receiver AGC: asymmetric envelope follower + bounded make-up gain.
 

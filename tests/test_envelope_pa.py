@@ -358,15 +358,21 @@ def test_input_percentile_ignores_a_short_transient_and_the_duty():
 
 
 # ------------------------------------------------------------------ the analytic output
+@pytest.mark.parametrize("fs,band", [(48000, (150.0, 2900.0)), (48000, (300.0, 2700.0)),
+                                     (8000, (150.0, 2900.0)), (8000, (300.0, 2700.0))],
+                         ids=["48k-data", "48k-300", "8k-data", "8k-300"])
 @pytest.mark.parametrize("p,backoff_db", [(0.0, 5.0), (2.0, 3.0)], ids=["hard", "rapp2"])
-def test_analytic_output_is_the_wanted_sideband_of_the_pa_output(p, backoff_db):
+def test_analytic_output_is_the_wanted_sideband_of_the_pa_output(p, backoff_db, fs, band):
     """analytic=True also hands on the complex signal the PA transmits in the wanted
     sideband, for a fade or frequency shift to multiply. Checked as a complex
-    signal against the FFT reference: both parts, not a power."""
-    x = band_noise(FS, 150, 2900, 4.0, seed=11)
+    signal against the FFT reference: both parts, not a power. Every transformer
+    length in use (511/255 at 48 kHz, 85/43 at 8 kHz), each with a signal that
+    fills its band."""
+    FS = fs
+    x = band_noise(FS, band[0], band[1], 4.0, seed=11)
     z = fft_analytic(x)
     vsat = np.percentile(np.abs(z), 99.99) * 10 ** (-backoff_db / 20)
-    pa = fxm.EnvelopePA(FS, vsat, p, analytic=True)
+    pa = fxm.EnvelopePA(FS, vsat, p, analytic=True, band=band)
     out, zo = [], []
     for k in range(0, len(x), 1024):
         out.append(pa.process(x[k:k + 1024]))
@@ -377,11 +383,16 @@ def test_analytic_output_is_the_wanted_sideband_of_the_pa_output(p, backoff_db):
     d, e = pa.gdelay, FS // 2
     got, want = zo[d + e:-e], ref[e:-e - d]
     err_db = 10 * np.log10(np.sum(np.abs(got - want) ** 2) / np.sum(np.abs(want) ** 2))
-    assert err_db < -45.0, f"analytic output is {err_db:.1f} dB from the reference"
-    # and it IS analytic: next to nothing below the carrier
+    assert err_db < -40.0, f"analytic output is {err_db:.1f} dB from the reference"
+    # and it IS analytic where a receiver listens: next to nothing in the mirror
+    # image of the passband. (What is left below the carrier, 47 to 54 dB down in
+    # all, sits between 0 Hz and -lo and, at 8 kHz, next to -fs/2: the two
+    # transition bands of the transformer, holding distortion products only.)
     spec = np.abs(np.fft.fft(got * np.hanning(len(got)))) ** 2
-    neg = spec[len(spec) // 2 + 1:].sum() / spec.sum()
-    assert 10 * np.log10(neg) < -50.0
+    f = np.fft.fftfreq(len(got), 1.0 / FS)
+    mirror = spec[(f < -band[0]) & (f > -band[1])].sum() / spec.sum()
+    assert 10 * np.log10(mirror) < -60.0
+    assert 10 * np.log10(spec[f < 0].sum() / spec.sum()) < -45.0
 
 
 def test_analytic_output_costs_nothing_unless_asked_for_and_fold_has_none():

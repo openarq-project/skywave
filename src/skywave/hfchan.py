@@ -65,7 +65,11 @@ is post-TX-filter, the power that leaves the rig. The PA delays the signal 10.6 
 the other Hilbert stages here it does not lengthen the output, so leave that much
 silence after a burst. --freq and the fade take the PA's complex output directly
 under rig, so they add no delay of their own and are accurate down to the filter
-edge (not with fold, where they run their own transformer as before). The output file is int16 with no
+edge (not with fold, where they run their own transformer as before). Note the
+order here is ch's, shift then fade; channel_sim fades then shifts. With both on,
+the second tap's phase differs between the two front-ends by 2*pi*offset*delay
+(0.13 rad at 10 Hz and 2 ms); with either alone they agree sample for sample.
+The output file is int16 with no
 receive pad, and the wanted-sideband audio of an overdriven PA can exceed the PA's
 own ceiling by a dB or two, so put the ceiling below full scale (--pa-rapp 2,16000)
 when driving into it; OutClipped reports any output sample that hit the rail.

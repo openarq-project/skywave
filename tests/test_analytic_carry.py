@@ -109,25 +109,30 @@ def pa_z(pa, block):
     return pa.z_out
 
 
-@pytest.mark.parametrize("segs,want", [
-    ([("off", 1.0), ("poor", 1.0), ("blackout", 0)], "all"),
-])
-def test_scheduled_fade_analytic(segs, want):
+def test_scheduled_fade_analytic():
     """An `off` segment hands the signal on untouched, a fading one is its
-    WattersonChannel, `blackout` is silence, and none of them adds a delay (on the
-    real path a fading segment is 127 samples later than an `off` one)."""
+    WattersonChannel, `blackout` is silence, the crossfades blend the two
+    neighbours, and none of them adds a delay (on the real path a fading segment
+    is 127 samples later than an `off` one)."""
+    xf = FS // 4
     z = fft_analytic(band_noise(FS, 300, 2700, 3.5, seed=3))
     z = z[:len(z) // 1024 * 1024]
-    sf = watterson.ScheduledFade(FS, segs, 30, seed=9, xfade_s=0.25)
+    sf = watterson.ScheduledFade(FS, [("off", 1.0), ("poor", 1.0), ("blackout", 0)],
+                                 30, seed=9, xfade_s=0.25)
     out = run_z(sf.process_analytic, z)
-    assert np.array_equal(out[:FS - 1024], z[:FS - 1024]), "`off` must be the signal itself"
-    # `poor` becomes current at the first block starting at or after 1.0 s
+    # a segment becomes current at the first block starting at or after its time
     b0 = -(-FS // 1024) * 1024
+    b1 = -(-2 * FS // 1024) * 1024
+    assert np.array_equal(out[:b0], z[:b0]), "`off` must be the signal itself"
     twin = watterson.WattersonChannel(FS, 2.0, 1.0, 30, 9 + 100)
-    ref = run_z(twin.process_analytic, z[b0:])
-    a, b = b0 + FS // 4 + 1024, 2 * FS - 1024
-    assert np.allclose(out[a:b], ref[a - b0:b - b0], rtol=0, atol=1e-9)
-    assert not np.any(out[-FS // 2:]), "blackout delivers nothing"
+    ref = np.zeros(len(z), dtype=complex)
+    ref[b0:] = run_z(twin.process_analytic, z[b0:])
+    t = np.arange(len(z))
+    a1 = np.clip((t - FS) / xf, 0.0, 1.0)            # off -> poor
+    a2 = np.clip((t - 2 * FS) / xf, 0.0, 1.0)        # poor -> blackout
+    want = np.where(t < b1, a1 * ref + (1.0 - a1) * z, (1.0 - a2) * ref)
+    assert np.allclose(out[b0:], want[b0:], rtol=0, atol=1e-9)
+    assert np.any(out[b1:b1 + xf // 2]) and not np.any(out[b1 + xf + 1024:])
 
 
 # ------------------------------------------------------------------ the frequency shift
@@ -172,16 +177,23 @@ def carry_link(cs):
     return make_link(cs, fade=eff.fade_ab, rig_tx=eff.rig_ab_tx, fx=eff.fx_ab), twin
 
 
-@pytest.mark.parametrize("foff", [None, "10"], ids=["fade", "fade+foff"])
-def test_link_fades_and_shifts_the_pa_output_with_no_delay_of_their_own(foff):
+POOR = {"SIM_WATTERSON": "poor"}
+SCHED = {"SIM_FADE_SCHEDULE": "off:1,poor:1.5,good:0"}
+FOFF = {"SIM_FOFF_HZ": "10"}
+
+
+@pytest.mark.parametrize("chan", [POOR, {**POOR, **FOFF}, FOFF, SCHED, {**SCHED, **FOFF},
+                                  {**POOR, "SIM_RIG_BPF": "default"}],
+                         ids=["fade", "fade+foff", "foff", "schedule", "schedule+foff",
+                              "fade,300Hz-filter"])
+def test_link_fades_and_shifts_the_pa_output_with_no_delay_of_their_own(chan):
     """The whole wiring: filter -> PA -> fade -> (shift) in a built Link against the
     offline model. The fade's gains are a function of time, so one sample of extra
     delay in the Link (let alone the old 127 per stage) fails this."""
     vsat, gain = 16000.0, 2.0
+    foff = "SIM_FOFF_HZ" in chan
     env = dict(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain, SIM_LINK_DELAY_MS="0",
-               SIM_WATTERSON="poor", SIM_FADE_DUR_S="30", SIM_STATS_SKIP_BLOCKS="0")
-    if foff:
-        env["SIM_FOFF_HZ"] = foff
+               SIM_FADE_DUR_S="30", SIM_STATS_SKIP_BLOCKS="0", **chan)
     cs = load_shipped(**env)
     link, twin = carry_link(cs)
     x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
@@ -189,9 +201,10 @@ def test_link_fades_and_shifts_the_pa_output_with_no_delay_of_their_own(foff):
     y = drive(link, cs, x) / cs.RX_PAD
     assert link.nrail == 0
     assert link.pa.nover > 0.02 * len(x), "the PA must be in compression"
-    _xf, w = rig_reference(cs, x, gain, vsat, 0.0)
-    zr = run_z(twin.fade_ab.process_analytic, delayed(wanted_sideband(w), link.pa.gdelay),
-               cs.BLOCK)
+    _xf, w = rig_reference(cs, x, gain, vsat, 0.0, band=link.rig_tx.band)
+    zr = delayed(wanted_sideband(w), link.pa.gdelay)
+    if twin.fade_ab is not None:
+        zr = run_z(twin.fade_ab.process_analytic, zr, cs.BLOCK)
     if foff:
         zr = run_z(twin.fx_ab.foff.process_analytic, zr, cs.BLOCK)
     e = cs.FS // 2
@@ -255,3 +268,16 @@ def test_link_sizes_the_pa_from_the_filter_in_its_tx_slot(env, taps, ms):
     assert link.pa.delay_ms == pytest.approx(ms, abs=0.15)
     # the banner describes the same PA the Links run
     assert f"delay={link.pa.delay_ms:.1f}ms" in twin.rig_desc
+
+
+def test_drive_percentiles_skip_the_cold_start_blocks_like_the_robust_peak():
+    """A loud first block (inside SIM_STATS_SKIP_BLOCKS) must not set pa_in_p9999
+    any more than it sets pa_in_robust_peak."""
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_STATS_SKIP_BLOCKS="2", SIM_RIG_BPF="off")
+    link, _ = carry_link(cs)
+    t = np.arange(cs.BLOCK * 12) / cs.FS
+    x = 2000.0 * np.cos(2 * np.pi * 1000.0 * t)
+    x[:cs.BLOCK] *= 8.0
+    drive(link, cs, x)
+    assert link.pa_in_peak > 15000.0 and link.pa_in_robust_peak < 2100.0
+    assert link.pa.in_percentile(0.9999) < 2100.0

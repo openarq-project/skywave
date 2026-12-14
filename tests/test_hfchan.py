@@ -426,10 +426,11 @@ def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
 
 
-def test_rig_shift_and_fade_add_no_delay_and_the_pa_follows_the_tx_filter(tmp_path):
+def test_rig_shift_adds_no_delay_and_the_pa_follows_the_tx_filter(tmp_path):
     """--tx-chain rig: a +10 Hz shift moves 1000 Hz to 1010 Hz, the output is late
-    by the PA's delay and nothing more (the legacy shift and fade each add their
-    own Hilbert delay), and a TX filter that starts at 300 Hz halves the PA delay."""
+    by the PA's delay and nothing more (the legacy shift adds its own Hilbert
+    delay), and a TX filter that starts at 300 Hz halves the PA delay. (The fade
+    is covered sample for sample by test_rig_chain_matches_the_simulators.)"""
     fs = 48000
     t = np.arange(fs * 3) / fs
     x = np.zeros(len(t))

@@ -305,8 +305,9 @@ Onset timing differs between the chains. Under `rig` the overshoot starts
 at the burst's first sample. Under `legacy` it starts at the boundary of
 the block the burst arrives in, so a burst that begins part-way into a
 block gets only the tail of the decay: with the `legacy` preset (7 dB over
-2 ms) and 21 ms blocks, +5.9 dB when the burst is block-aligned, +0.6 dB a
-quarter of a block in, and nothing from half a block. Bursts are not
+2 ms) and 21 ms blocks, the gain at the burst's first sample is +7.0 dB
+when the burst is block-aligned, +2.5 dB an eighth of a block in, +0.7 dB a
+quarter in, and +0.05 dB from half a block. Bursts are not
 block-aligned, so legacy-chain ALC results understate the overshoot by an
 amount that depends on where each burst happened to fall. That timing is
 left as it was so existing legacy output does not change.
@@ -452,7 +453,8 @@ reference, distortion compared per sub-band after the receive filter
 (Butterworth order 6 and 2, hard limit and Rapp, both cable rates): a
 300-2700 Hz signal with 255 taps agrees within 0.03 dB in every sub-band,
 as a 150-2900 Hz signal does with 511. Half of that again (127 taps) reads
-1.4 dB low just above the edge, which is why the scaling stops at 300 Hz.
+1.3 to 1.8 dB low in the first 100 Hz above the edge, which is why the
+scaling stops at 300 Hz.
 The run banner and the statistics (`pa_delay_ms`) record the delay in
 force.
 
@@ -564,8 +566,9 @@ run. That figure varies by a few tenths of a dB from run to run for a
 multicarrier waveform, and a hard-keyed burst's sub-millisecond edge spike
 can set it for the whole run (the burst-edge note in Section 6.3). The
 statistics also record the 99.9 % and 99.99 % points of the PA-input
-envelope (`pa_in_p999`, `pa_in_p9999`), which do neither; they are
-reported and not yet used by the calibration.
+envelope (`pa_in_p999`, `pa_in_p9999`, taken after the cold-start blocks
+the robust peak also skips), which do neither; they are reported and not
+yet used by the calibration.
 
 After the PA. The fade and the frequency offset are multiplications of the
 complex (analytic) signal. Under `legacy` each forms that signal for itself,
@@ -587,30 +590,49 @@ quantum and the modelled link delay:
 | 8 kHz | rig, 300 Hz filter | 5.3 ms | 5.3 ms | 5.3 ms |
 
 (The legacy transformer is 255 taps at either rate, so its delay in
-milliseconds is six times longer at 8 kHz.)
+milliseconds is six times longer at 8 kHz. A legacy run with an offset and
+no fade has one such stage: 2.65 ms, or 15.9 ms at 8 kHz.)
 
-The band-edge error of the short transformer goes away. At 48 kHz, 255 taps
-are 2.7 dB down at 150 Hz, which the legacy stages show as a faded carrier
-that is too weak and as a frequency shift that sends part of the carrier
-the wrong way. One carrier through the `poor` fade (power against what the
-two taps give that carrier, three realizations), and one carrier shifted
-+10 Hz (the image 20 Hz below it, relative to the shifted carrier):
+The band-edge error of the legacy transformer goes away. At 48 kHz, 255
+taps are 2.7 dB down at 150 Hz, which the legacy stages show as a faded
+carrier that is too weak and as a frequency shift that sends part of the
+carrier the wrong way. One carrier through the `poor` fade (power against
+what the two taps give that carrier; the range is over realizations), and
+one carrier shifted +10 Hz (the image 20 Hz below it, relative to the
+shifted carrier). The `rig` columns are with the data filter:
 
 | Carrier | Legacy faded power | Rig | Legacy shift image | Rig |
 |---|---|---|---|---|
-| 150 Hz | -1.2 dB | -0.02 dB | -16 dBc | -52 dBc |
-| 200 Hz | -0.6 dB | 0.0 dB | -23 dBc | -63 dBc |
+| 150 Hz | -1.1 to -1.3 dB | -0.02 dB | -16 dBc | -52 dBc |
+| 200 Hz | -0.5 to -0.6 dB | 0.0 dB | -23 dBc | -63 dBc |
 | 300 Hz | -0.05 dB | 0.0 dB | -46 dBc | -63 dBc |
 | 500 Hz | 0.0 dB | 0.0 dB | -61 dBc | -64 dBc |
 
 So under `legacy` at 48 kHz a waveform that uses 150-300 Hz has its lowest
-carriers faded 0.6 to 1.2 dB too deep on average, and any frequency offset
+carriers faded 0.5 to 1.3 dB too deep on average, and any frequency offset
 puts an image of them in the passband. A waveform that starts at 500 Hz
 sees neither, which makes this another bias between the things being
 compared. At 8 kHz the legacy transformer is long for the rate and both
-chains are clean (images below -50 dBc; the legacy one is the lower there).
-`legacy` is left as it is because correcting it would move every faded
-baseline.
+chains are clean (images at or below -50 dBc; the legacy one is the lower
+there). `legacy` is left as it is because correcting it would move every
+faded baseline.
+
+Under `rig` the carried signal is accurate from the TX filter's low edge
+up, not from a fixed frequency. With a 300 Hz filter the PA's transformers
+are 255 taps, no better below 300 Hz than the legacy ones, and they do not
+need to be: nothing is transmitted there but the filter's skirt and the
+PA's own distortion products, and the receive filter removes them. The
+quadrature the PA hands on, taken as the worst case of a fade gain a
+quarter turn round and compared with an ideal reference after the receive
+filter, is in error by -58 dB relative to the signal for the 300-2700 Hz
+filter (-50 dB in the lowest 100 Hz of the passband) and by -61 dB for the
+data filter (-50 dB in its lowest 50 Hz).
+
+`hfchan --tx-chain rig` carries the signal the same way but keeps codec2
+`ch`'s order, shift then fade, where the simulator fades then shifts. With
+only one of the two stages on, the front-ends agree sample for sample. With
+both, the second tap's phase differs by 2 pi times offset times path delay
+(0.13 rad at 10 Hz and 2 ms).
 
 The exception is `SIM_PA_SIDEBAND=fold`. A folded signal is not analytic, so
 there is nothing to hand on: the fade and the offset run their own

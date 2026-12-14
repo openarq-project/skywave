@@ -179,10 +179,11 @@ class AlcOvershoot:
         # the start of the block it arrives in. Without it (the historical
         # behaviour, kept for the legacy chain so its output does not move) a
         # burst that begins part-way into a block gets only the tail of the
-        # overshoot: with the 7 dB / 2 ms preset and 21 ms blocks, +5.9 dB when
-        # block-aligned, +0.6 dB a quarter of a block in, nothing from half a
-        # block (measured 2026-12-14). Since bursts are not block-aligned, that
-        # is most of the overshoot never reaching the PA.
+        # overshoot: with the 7 dB / 2 ms preset and 21 ms blocks the gain at the
+        # burst's first sample is +7.0 dB when block-aligned, +2.5 dB an eighth
+        # of a block in, +0.7 dB a quarter in and +0.05 dB from half a block
+        # (measured 2026-12-14). Since bursts are not block-aligned, that is
+        # most of the overshoot never reaching the PA.
         self.sample_onset = bool(sample_onset)
         self.amp = 10.0 ** (float(overshoot_db) / 20.0) - 1.0
         self.tau = max(1.0, float(settle_ms) * 1e-3 * fs)   # samples
@@ -265,7 +266,7 @@ def envelope_pa_taps(fs, taps_48k=511, band=None):
     against an FFT reference, distortion per sub-band after the receive filter,
     Butterworth order 6 and 2, hard limit and Rapp: 300-2700 Hz with 255 taps
     agrees within 0.03 dB in every sub-band, the same as 150-2900 Hz with 511;
-    127 taps reads 1.4 dB low in the lowest sixth of an octave. The guard band is
+    127 taps reads 1.3 to 1.8 dB low just above the edge. The guard band is
     clamped to 150..300 Hz: below 150 the length stays at `taps_48k` (channel_sim
     warns), above 300 nothing shorter has been validated. No band: full length."""
     x = taps_48k * fs / 48000.0
@@ -373,7 +374,10 @@ class EnvelopePA:
         # Input-envelope histogram, 0.05 dB bins from -70 to +30 dB re VSAT, for
         # in_percentile(). Counts every sample; the percentile is taken over the
         # samples above a floor, so it does not move with the transmit duty.
+        # `hist_on` lets the owner leave blocks out (channel_sim: the cold-start
+        # blocks its robust peak skips).
         self._hbins = np.zeros(2001, dtype=np.int64)
+        self.hist_on = True
 
     @property
     def delay_ms(self):
@@ -420,7 +424,7 @@ class EnvelopePA:
             g = np.where(over, self.vsat / np.maximum(mag, 1e-9), 1.0)
         self.blk_env_peak = float((mag * g).max()) if n else 0.0
         self.blk_in_peak = float(mag.max()) if n else 0.0
-        if n:
+        if n and self.hist_on:
             idx = np.clip(np.rint((20.0 * np.log10(np.maximum(mag, 1e-9) / self.vsat)
                                    + 70.0) * 20.0), 0, 2000).astype(np.int64)
             self._hbins += np.bincount(idx, minlength=2001)

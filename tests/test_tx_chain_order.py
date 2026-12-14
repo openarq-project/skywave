@@ -174,11 +174,11 @@ def drive(link, cs, mono):
     return np.concatenate(out)
 
 
-def rig_reference(cs, x_int, gain, vsat, p):
+def rig_reference(cs, x_int, gain, vsat, p, band=DATA_BAND):
     """The rig-order chain written out offline and without the sim's stages:
     gain -> Butterworth data filter -> FFT analytic signal -> AM/AM on the envelope.
     Returns (x_filtered, w) with w the complex PA output (the RF signal at baseband)."""
-    sos = butter(cs.RIG_ORDER, DATA_BAND, btype="band", fs=cs.FS, output="sos")
+    sos = butter(cs.RIG_ORDER, band, btype="band", fs=cs.FS, output="sos")
     xf = sosfilt(sos, x_int.astype(np.float64) * gain)
     z = fft_analytic(xf)
     return xf, z * am_am(np.abs(z), vsat, p)

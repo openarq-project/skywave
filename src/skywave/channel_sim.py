@@ -233,10 +233,11 @@ PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 #     signal; a PTT edge is not delayed, and the hang tail (SIM_HANG_MS) carries
 #     the burst's last samples.
 #   * the fade and the frequency offset take the PA's complex (analytic) output
-#     directly, so neither adds the 2.65 ms Hilbert delay it has under legacy, and
-#     neither has that transformer's error below 300 Hz. (Not with
-#     SIM_PA_SIDEBAND=fold: a folded signal is not analytic, and those stages run
-#     their own transformer on it as under legacy.)
+#     directly, so neither adds the 2.65 ms Hilbert delay it has under legacy
+#     (15.9 ms at SIM_FS=8000), and both are accurate from the TX filter's low edge
+#     up, where the legacy transformer is 2.7 dB short at 150 Hz at 48 kHz. (Not
+#     with SIM_PA_SIDEBAND=fold: a folded signal is not analytic, and those stages
+#     run their own transformer on it as under legacy.)
 #   * the TX stats peak/robust_peak are the RF envelope peak at the PA output (the
 #     PEP), not a sample peak, and clip_frac counts envelope samples over VSAT. A
 #     TXGAIN calibrated under legacy is not a calibration for rig, and vice versa.
@@ -1143,6 +1144,8 @@ class Link:
                 w[c::NCH] = m
         if self.fx is not None and self.fx.alc is not None:
             self.fx.alc.process(w)                    # burst-onset overshoot, into the PA
+        # the drive percentiles skip the cold-start blocks, as robust_peak does
+        self.pa.hist_on = self._accum_blocks >= STATS_SKIP_BLOCKS
         m = self.pa.process(w[0::NCH])                # AM/AM on the RF envelope
         for c in range(NCH):
             w[c::NCH] = m

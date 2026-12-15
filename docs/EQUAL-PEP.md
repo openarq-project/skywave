@@ -154,9 +154,15 @@ one sample, with two consequences:
   deviation of 0.7 dB, against 0.13 dB for the 99.99th percentile and 0.08 dB for
   the 99.9th. Gaussian peaks are unbounded, so a modem that limits its own peak
   will move less; a calibration with a different payload can still land a few
-  tenths of a dB away. Repeating the same calibration does not show this: with a
-  deterministic modem on the virtual clock, four repeats on bench4 gave the
-  identical gain under each chain.
+  tenths of a dB away.
+- It does not repeat exactly with a real modem either. On bench4 the clean rung's
+  peak has been the same in every measurement so far (seven, over two runs on
+  2026-12-15), although the sessions are not sample-identical (the active RMS
+  differs in the fourth digit). The noisy rung, which sets the ladder's gain, was
+  measured twice that day with the same build, modem and settings: the largest
+  sample moved 0.17 dB (22173 to 21741, so the gain written moved from 1.3171 to
+  1.3433), the 99.99th percentile 0.05 dB, the 99.9th not at all. Two
+  measurements, so a first figure. The table above is the first run's.
 
 Whether to calibrate on a percentile instead is undecided, and waits on more than
 one modem having run under `rig`. The table is printed every time so that the
@@ -165,7 +171,8 @@ difference is on record for each modem.
 ### With the ALC loop (`SIM_ALC_LOOP`)
 
 A fixed gain set on the hottest mode leaves the cooler modes under the target
-(armstrong's clean-channel modes ran at -2.44 dB against a -1 dB target on bench4).
+(armstrong's clean-channel modes ran at -2.44 dB against a -1 dB target on bench4
+at the first run's gain of 1.3171, and at -2.27 dB at the second run's 1.3433).
 That is the station that drives its rig with no ALC action. The `rig` chain can also
 model the station that drives into the ALC, with a levelling loop that holds every
 transmission's envelope peak at the set power (channel-model doc, Section 6.2):
@@ -203,7 +210,8 @@ sessions per cell on a clean channel, in noise and on the `poor` fade; the harve
 is `txchain-alc-2026-12-run` in the bakeoff reviews). One modem, a hard-limiting
 PA, short sessions: a first reading, not a characterisation.
 
-- **A fixed gain does not hold one peak.** With the loop off the sender's PA drive
+- **A fixed gain does not hold one peak.** With the loop off (gain 1.3433 from
+  this run's own ladder) the sender's PA drive
   read -2.27 dB on the clean channel and about -1.1 dB in noise, and the
   acknowledging station -2.67 dB. One fading session of fifteen fell back to
   modes the calibration ladder never elicits and peaked at -0.05 dB on both

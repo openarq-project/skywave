@@ -402,9 +402,10 @@ of them under 5 s, 11 under 2.5 s and 6 under 1.7 s.
   2 % of the cut is still held and a burst is normally levelled to its own
   content. After the shortest gap seen (1.1 s) about a quarter is still held.
 - At `legacy`'s 1700 ms about a sixth of the cut is still held after the
-  median gap and half after the shortest, and its 5 s re-arm means two
-  thirds of bursts start with no onset overshoot at all. Under that preset
-  the release and the re-arm time do shape the result.
+  median gap and half after the shortest. Two thirds of the gaps are shorter
+  than its 5 s re-arm, so about half of all bursts (380 of 788; a station's
+  first burst always arms) start with no onset overshoot at all. Under that
+  preset the release and the re-arm time do shape the result.
 
 Levelling is not only "every mode at the set power". On a signal with rare
 high peaks the loop rides those peaks: the gain recovers between them, so
@@ -698,8 +699,10 @@ The answer also depends on what "peak" means. The equal-PEP calibration
 its ladder of conditions. That figure depends on the data sent (0.7 dB
 standard deviation across twenty different 10 s Gaussian-noise signals,
 synthetic, measured 2026-12-15; Gaussian peaks are unbounded, so a modem
-that limits its own peak will move less), although an identical run repeats
-it exactly. A hard-keyed burst's sub-millisecond edge spike can also set it
+that limits its own peak will move less), and it does not repeat exactly
+with a real modem either: 0.17 dB between two bench runs of the same noisy
+rung, against 0.05 dB for the 99.99th percentile and none for the 99.9th
+(EQUAL-PEP.md). A hard-keyed burst's sub-millisecond edge spike can also set it
 for the whole run (the burst-edge note in Section 6.3). The statistics
 record the 99.9 % and 99.99 % points of the PA-input envelope as well
 (`pa_in_p999`, `pa_in_p9999`, taken after the cold-start blocks the robust

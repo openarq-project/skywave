@@ -463,9 +463,9 @@ VOX keying follows the delayed signal. A PTT edge is not
 delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
 carries the end of each burst, the last 10.6 ms of it with the data filter.
 The hang has to cover the PA delay, the TX filter's ringing (allowed as
-2000/f_low ms: 13 ms from 150 Hz, 7 ms from 300 Hz), the part of the link
+2500/f_low ms: 17 ms from 150 Hz, 8 ms from 300 Hz), the part of the link
 delay beyond whole blocks (the gate follows only the whole blocks), and a
-fade's longest path delay. That is 27 ms for the data filter at the
+fade's longest path delay. That is 30 ms for the data filter at the
 shipped 3 ms link delay, against a default hang of 80 ms, and the simulator
 warns at startup when the hang is shorter than the sum. A single 21 ms
 block of hang is not enough with the data filter: at a 15 ms link delay it

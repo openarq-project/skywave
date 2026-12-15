@@ -432,7 +432,7 @@ def _ptt_tail_loss_db(hang_ms, block=64, **over):
 
 def test_rig_ptt_tail_needs_the_hang_the_warning_asks_for():
     """With 1.3 ms blocks: a hang past the warning threshold (PA delay + filter
-    ringing = 24 ms) delivers the tail; a hang shorter than the PA delay cuts
+    ringing = 27 ms) delivers the tail; a hang shorter than the PA delay cuts
     it, which is what the startup warning is for."""
     assert _ptt_tail_loss_db(hang_ms="28") < -60.0
     assert _ptt_tail_loss_db(hang_ms="8") > -45.0
@@ -441,17 +441,18 @@ def test_rig_ptt_tail_needs_the_hang_the_warning_asks_for():
 # One block of hang is 21.3 ms here, two are 42.7. `cut` marks the cells where the
 # half-duplex link plainly loses the end of the burst.
 @pytest.mark.parametrize("env,warns,cut", [
-    ({"SIM_LINK_DELAY_MS": "0"}, True, False),           # PA 10.6 + filter 13.3 > 21.3
+    ({"SIM_LINK_DELAY_MS": "0"}, True, False),           # PA 10.6 + filter 16.7 > 21.3
     ({"SIM_LINK_DELAY_MS": "15"}, True, True),           # cuts into the signal itself
     ({"SIM_LINK_DELAY_MS": "24"}, True, False),          # 1 block + 2.7 ms: the 2.7 counts
     ({"SIM_LINK_DELAY_MS": "3", "SIM_HANG_MS": "43"}, False, False),
     ({"SIM_LINK_DELAY_MS": "15", "SIM_HANG_MS": "43"}, False, False),
     ({"SIM_LINK_DELAY_MS": "24", "SIM_HANG_MS": "43"}, False, False),
-    ({"SIM_RIG_BPF": "default", "SIM_LINK_DELAY_MS": "8"}, False, False),
+    ({"SIM_RIG_BPF": "default", "SIM_LINK_DELAY_MS": "5"}, False, False),
+    ({"SIM_RIG_BPF": "narrow", "SIM_LINK_DELAY_MS": "8"}, True, False),
     ({"SIM_RIG_BPF": "default", "SIM_LINK_DELAY_MS": "20"}, True, True),
     ({"SIM_RIG_BPF": "off", "SIM_LINK_DELAY_MS": "8"}, False, False),
     ({"SIM_RIG_BPF": "off", "SIM_LINK_DELAY_MS": "11"}, True, True),
-    ({"SIM_PA_SIDEBAND": "fold", "SIM_LINK_DELAY_MS": "2"}, False, False),
+    ({"SIM_PA_SIDEBAND": "fold", "SIM_LINK_DELAY_MS": "15", "SIM_HANG_MS": "43"}, False, False),
     ({"SIM_PA_SIDEBAND": "fold", "SIM_LINK_DELAY_MS": "20"}, True, True),
     ({"SIM_RIG_ORDER": "12", "SIM_LINK_DELAY_MS": "0"}, True, False),
 ])
@@ -484,12 +485,12 @@ def test_rig_hang_warning_counts_a_fades_path_delay_and_fold_stage_delays(capsys
         return cs.rig_ptt_tail_ms(cs.make_envelope_pa(eff.rig_ab_tx.band),
                                   eff.rig_ab_tx.band, eff.fade_ab, eff.fx_ab.foff)[0]
     base = need(SIM_LINK_DELAY_MS="0")
-    assert abs(base - (10.625 + 2000.0 / 150)) < 0.01
+    assert abs(base - (10.625 + 2500.0 / 150)) < 0.01
     assert abs(need(SIM_LINK_DELAY_MS="3") - base - 3.0) < 0.01
     assert abs(need(SIM_LINK_DELAY_MS="0", SIM_WATTERSON="poor") - base - 2.0) < 0.01
     assert abs(need(SIM_LINK_DELAY_MS="0", SIM_FOFF_HZ="10") - base) < 0.01
     fold = need(SIM_LINK_DELAY_MS="0", SIM_PA_SIDEBAND="fold")
-    assert abs(fold - (5.3125 + 2000.0 / 150)) < 0.01
+    assert abs(fold - (5.3125 + 2500.0 / 150)) < 0.01
     both = need(SIM_LINK_DELAY_MS="0", SIM_PA_SIDEBAND="fold", SIM_WATTERSON="poor",
                 SIM_FOFF_HZ="10")
     assert abs(both - fold - (2.0 + 2 * 127 * 1000.0 / 48000)) < 0.01

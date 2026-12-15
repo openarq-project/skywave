@@ -271,10 +271,11 @@ def rig_ptt_tail_ms(pa, rig_band, fade, foff):
     to cover it. Four things keep the signal behind its PTT edge:
 
     - the PA's delay;
-    - the TX filter's ringing: 2000/f_low ms for the order-6 filter (13 ms from
-      150 Hz, 7 ms from 300 Hz), scaled with the order. Measured, the energy
-      still to come falls 60 dB under a 250 ms burst at 1250 to 1700/f_low ms,
-      depending on how much of the burst sits at the filter's low edge;
+    - the TX filter's ringing: 2500/f_low ms for the order-6 filter (17 ms from
+      150 Hz, 8 ms from 300 Hz), scaled with the order. Measured, the energy
+      still to come falls 60 dB under a 250 ms burst at 1250/f_low ms for a
+      burst that stays inside the passband, and at up to 2400/f_low ms for one
+      that is wider than the filter (100-3200 Hz noise into 300-2400 Hz);
     - the part of the link delay the gate does not follow. The gate is delayed
       by the link delay's whole blocks (Link._rfq), the signal by all of it;
     - the fade's longest path delay, and under SIM_PA_SIDEBAND=fold the fade's
@@ -285,7 +286,7 @@ def rig_ptt_tail_ms(pa, rig_band, fade, foff):
     shorter by the PA delay and the default 80 ms hang covers both."""
     parts = [("PA", pa.delay_ms)]
     if rig_band is not None:
-        parts.append(("TX filter", 2000.0 / max(rig_band[0], 1.0) * RIG_ORDER / 6.0))
+        parts.append(("TX filter", 2500.0 / max(rig_band[0], 1.0) * RIG_ORDER / 6.0))
     if LINK_DELAY_SAMP % BLOCK:
         parts.append(("link delay", 1000.0 * (LINK_DELAY_SAMP % BLOCK) / FS))
     carried = PA_SIDEBAND != "fold"

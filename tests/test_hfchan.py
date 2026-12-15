@@ -307,6 +307,10 @@ def test_rig_alc_overshoots_the_burst_head(tmp_path):
     (("--tx-chain", "rig", "--tx-alc-loop", "vintage"), "--tx-alc-loop"),
     (("--tx-chain", "rig", "--tx-alc-loop", "modern,-1"), "--tx-alc-loop"),
     (("--tx-chain", "rig", "--tx-alc-loop", "modern,3,2"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,nan"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,3,nan"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,inf"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,3,-1,inf"), "--tx-alc-loop"),
 ])
 def test_rig_flag_conflicts_exit(tmp_path, args, needle):
     inp = tmp_path / "in.raw"
@@ -331,6 +335,27 @@ def test_profile_selects_the_rig_chain(tmp_path):
     _tone(inp, secs=0.5)
     prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
     assert "tx_chain: rig" in _run(inp, tmp_path / "o.raw", "--profile", prof)
+
+
+def test_profile_loop_follows_the_simulators_rules(tmp_path):
+    """The same profile must mean the same thing to hfchan and to channel_sim."""
+    prof = tmp_path / "loop.toml"
+    inp = tmp_path / "in.raw"
+    _tone(inp, secs=0.5)
+    out = tmp_path / "o.raw"
+    # alc_db = 0 is no onset stage, so it does not conflict with the loop
+    prof.write_text('[tx]\nchain = "rig"\nalc_db = 0\nalc_loop = "modern"\n')
+    assert "alc: loop:modern(" in _run(inp, out, "--profile", prof)
+    # the loop on the legacy chain is refused, whoever asked for it
+    prof.write_text('[tx]\nalc_loop = "modern"\n')
+    with pytest.raises(SystemExit) as e:
+        _run(inp, out, "--profile", prof)
+    assert "--tx-alc-loop" in str(e.value) and "--tx-chain rig" in str(e.value)
+    # an explicit off switches a profile's loop off, and off leaves its knobs inert
+    prof.write_text('[tx]\nchain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\n')
+    assert "alc: off" in _run(inp, out, "--profile", prof, "--tx-alc-loop", "off")
+    prof.write_text('[tx]\nchain = "rig"\nalc_loop = "off"\nalc_loop_drive_db = 6\n')
+    assert "alc: off" in _run(inp, out, "--profile", prof)
 
 
 def test_profile_chain_typo_is_refused(tmp_path):

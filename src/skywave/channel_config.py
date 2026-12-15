@@ -49,6 +49,9 @@ class ChannelConfig:
     alc_db: float = 0.0             # SIM_ALC_OVERSHOOT_DB
     alc_preset: str = "off"         # SIM_ALC_PRESET
     alc_loop: str = "off"           # SIM_ALC_LOOP   off|ideal|modern|legacy (rig chain only)
+    alc_loop_drive_db: float = 3.0  # SIM_ALC_LOOP_DRIVE_DB   inert while alc_loop is off
+    alc_loop_level_db: float = -1.0  # SIM_ALC_LOOP_LEVEL_DB  dB re pa_vsat
+    alc_loop_release_ms: str = ""   # SIM_ALC_LOOP_RELEASE_MS  "" = the preset's
     # ---- RX chain ----
     rx_pad_db: float = -12.0        # SIM_RX_PAD_DB
     rx_agc_mode: str = "0"          # SIM_RX_AGC     0=off | 1 | data | voice
@@ -103,7 +106,9 @@ class ChannelConfig:
         "block": "SIM_BLOCK", "pa_p": "SIM_PA_P", "pa_vsat": "SIM_PA_VSAT",
         "tx_chain": "SIM_TX_CHAIN",
         "alc_db": "SIM_ALC_OVERSHOOT_DB", "alc_preset": "SIM_ALC_PRESET",
-        "alc_loop": "SIM_ALC_LOOP",
+        "alc_loop": "SIM_ALC_LOOP", "alc_loop_drive_db": "SIM_ALC_LOOP_DRIVE_DB",
+        "alc_loop_level_db": "SIM_ALC_LOOP_LEVEL_DB",
+        "alc_loop_release_ms": "SIM_ALC_LOOP_RELEASE_MS",
         "rx_pad_db": "SIM_RX_PAD_DB", "rx_agc_mode": "SIM_RX_AGC",
         "rig_bpf": "SIM_RIG_BPF", "rig_order": "SIM_RIG_ORDER",
         "watterson": "SIM_WATTERSON", "fade_doppler_hz": "SIM_FADE_DOPPLER_HZ",
@@ -147,6 +152,9 @@ class ChannelConfig:
             tx_chain=lo("SIM_TX_CHAIN", "legacy", "legacy"),
             alc_db=f("SIM_ALC_OVERSHOOT_DB", 0), alc_preset=lo("SIM_ALC_PRESET", "off", "off"),
             alc_loop=lo("SIM_ALC_LOOP", "off", "off"),
+            alc_loop_drive_db=f("SIM_ALC_LOOP_DRIVE_DB", 3),
+            alc_loop_level_db=f("SIM_ALC_LOOP_LEVEL_DB", -1),
+            alc_loop_release_ms=s("SIM_ALC_LOOP_RELEASE_MS"),
             rx_pad_db=f("SIM_RX_PAD_DB", -12), rx_agc_mode=lo("SIM_RX_AGC", "0", "0"),
             rig_bpf=lo("SIM_RIG_BPF", "data", "off"), rig_order=i("SIM_RIG_ORDER", 6),
             watterson=lo("SIM_WATTERSON", "off", "off"),

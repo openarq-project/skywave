@@ -349,10 +349,16 @@ envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
 - The onset overshoot is a ceiling that starts raised at a burst's first
   sample after a silence and decays onto the threshold. It uses the same
   measured figures as Section 6.2's presets, but as a limit and not a boost:
-  the overshoot can never exceed the cut being applied, there is none
-  without ALC action, and none while the cut from the previous burst is
-  still held. The onset-only stage (`SIM_ALC_PRESET`,
+  the overshoot can never exceed the cut being applied, and there is none
+  without ALC action. Cut still held from the previous burst counts against
+  it: the onset lets through only as much as the new burst needs more cut
+  than is held. With `modern` (re-arm 85 ms, release 750 ms) that is the
+  usual case: a louder burst after a short gap overshoots by the full
+  0.8 dB, a quieter one by nothing. The onset-only stage (`SIM_ALC_PRESET`,
   `SIM_ALC_OVERSHOOT_DB`) and the loop are refused together.
+- `SIM_ALC_LOOP=off`, set explicitly, switches the loop off over a profile
+  or an environment that sets it, and leaves the loop's other knobs inert.
+  Those knobs with no `SIM_ALC_LOOP` at all are refused as a mistake.
 
 | `SIM_ALC_LOOP` | Onset overshoot | Re-arm | Release | Basis |
 |---|---|---|---|---|
@@ -378,29 +384,42 @@ What is and is not anchored:
   projection and produce no such splatter figure, so it understates what
   ALC action costs a neighbour and, to some degree, the signal itself.
 
-For a modem the release matters when it is comparable to the burst and gap
-lengths. armstrong's bursts on bench4 ran 2 to 14 s with gaps of 8 to 21 s
-per direction, far longer than either release figure, so the loop re-arms in
-every gap and each burst is levelled to its own content under any preset.
+For a modem the release matters when it is comparable to the gaps between
+one station's bursts. armstrong on bench4 (2026-12-15, the simulator's PTT
+log): bursts of 0.45 to 11 s (median about 1.3 s), and gaps between one
+station's own bursts of 2.5 to 14 s, 58 of 86 of them under 5 s and none
+under 2.25 s.
+
+- At 750 ms (`ideal`, `modern`) the shortest gap is 3.4 release times, so
+  under 4 % of the cut is still held and each burst is levelled to its own
+  content.
+- At `legacy`'s 1700 ms about a quarter of the cut is still held after the
+  shortest gap, and its 5 s re-arm means two thirds of those bursts start
+  with no onset overshoot at all. Under that preset the release and the
+  re-arm time do shape the result.
 
 Levelling is not only "every mode at the set power". On a signal with rare
 high peaks the loop rides those peaks: the gain recovers between them, so
-the average power rises with the drive. Measured 2026-12-15 on 20 s of
-Gaussian band noise (150-2900 Hz, synthetic, the hottest sample set the
-given number of dB over the threshold; a modem that limits its own peaks
-will move less):
+the average power rises with the drive. Measured 2026-12-15 on Gaussian band
+noise (150-2900 Hz, synthetic, ten different 20 s signals, the hottest sample
+of each set the given number of dB over the threshold; median, with the range
+over the ten). A modem that limits its own peaks will move less:
 
-| Drive over threshold | Release | Mean cut | Gain, 5th to 95th percentile | Average power against a fixed gain with the same peak | Not a scaled copy of the input |
+| Drive over threshold | Release | Mean cut (dB) | Gain spread, 5th to 95th percentile (dB) | Average power against a fixed gain with the same peak (dB) | Not a scaled copy of the input (dB) |
 |---|---|---|---|---|---|
-| 1.5 dB | 750 ms | 0.16 dB | -0.58 to 0.00 dB | +1.3 dB | -32 dB |
-| 3 dB | 100 ms | 0.40 dB | -1.17 to -0.03 dB | +2.6 dB | -27 dB |
-| 3 dB | 750 ms | 0.99 dB | -1.78 to -0.39 dB | +2.0 dB | -26 dB |
-| 3 dB | 1700 ms | 1.24 dB | -2.01 to -0.68 dB | +1.8 dB | -26 dB |
-| 6 dB | 750 ms | 3.43 dB | -4.50 to -2.65 dB | +2.6 dB | -24 dB |
+| 1.5 dB | 750 ms | 0.31 (0.09 to 0.46) | 0.84 (0.52 to 1.03) | +1.2 (+1.0 to +1.4) | -30 (-32 to -29) |
+| 3 dB | 100 ms | 0.55 (0.27 to 0.75) | 1.35 (0.87 to 1.54) | +2.5 (+2.3 to +2.7) | -26 (-29 to -25) |
+| 3 dB | 750 ms | 1.25 (0.77 to 1.50) | 1.50 (1.24 to 1.82) | +1.8 (+1.5 to +2.2) | -26 (-27 to -24) |
+| 3 dB | 1700 ms | 1.52 (1.00 to 1.77) | 1.41 (1.12 to 1.91) | +1.5 (+1.2 to +2.0) | -26 (-28 to -24) |
+| 6 dB | 750 ms | 3.73 (3.15 to 4.03) | 1.96 (1.75 to 2.28) | +2.3 (+2.0 to +2.9) | -23 (-24 to -22) |
+
+The spread between signals is about as large as the difference between the
+750 ms and 1700 ms rows, so the table shows the size of the effect and its
+direction with drive, not a ranking of release times.
 
 So with the loop on, the drive depth changes how much average power a
-high-PAPR waveform puts on the channel, and it adds a slow gain wander of a
-dB or two. The last column is that wander plus the flattened peaks, as a
+high-PAPR waveform puts on the channel, and it adds a slow gain wander of
+one to two dB. The last column is that wander plus the flattened peaks, as a
 fraction of the signal; most of it is slow enough for a receiver to track.
 A comparison between modems under the loop is therefore a comparison at one
 stated drive depth. Each row records the mean cut (`alc_cut_db`), and the

@@ -80,8 +80,9 @@ def bursty_envelope(seed=3, seconds=6.0):
     dict(release_ms=750.0, overshoot_db=0.8, settle_ms=25.0),
     dict(release_ms=5.0),
 ], ids=["750ms", "100ms", "legacy-like", "modern-like", "5ms"])
-@pytest.mark.parametrize("sizes", [(1024,), (64,), (4800,), (1, 7, 333, 2048, 5)],
-                         ids=["1024", "64", "4800", "ragged"])
+@pytest.mark.parametrize("sizes", [(1024,), (64,), (4800,), (1, 7, 333, 2048, 5),
+                                   (10 ** 7,)],
+                         ids=["1024", "64", "4800", "ragged", "one-block"])
 def test_gain_is_the_per_sample_recursion_at_any_block_size(kw, sizes):
     mag = bursty_envelope()
     ref, _ = reference_gain(mag, FS, LEVEL, **kw)
@@ -149,6 +150,47 @@ def test_overshoot_cannot_exceed_the_cut_being_applied():
     out = (mag * a)[FS // 2:]
     assert out.max() == pytest.approx(drive, rel=1e-12)
     assert out[-1] == pytest.approx(LEVEL, rel=1e-9)
+
+
+def test_onset_after_a_short_gap_is_bounded_by_the_extra_cut_the_burst_needs():
+    """Re-arm (85 ms) is much shorter than release (750 ms) in the modern preset,
+    so a new burst often starts with cut still held. The onset then lets through
+    at most the preset's overshoot, and only as far as the new burst needs MORE
+    cut than is held: a louder burst overshoots, a quieter one does not."""
+    kw = dict(release_ms=750.0, overshoot_db=0.8, settle_ms=25.0)
+    gap = np.zeros(int(0.1 * FS))
+
+    def second_burst_peak(db_first, db_second):
+        first = np.full(FS // 2, LEVEL * 10 ** (db_first / 20))
+        second = np.full(FS // 2, LEVEL * 10 ** (db_second / 20))
+        mag = np.concatenate((np.zeros(FS // 2), first, gap, second))
+        a = blockwise(fxm.AlcLoop(FS, LEVEL, **kw), mag, (1024,))
+        return 20 * np.log10((mag * a)[-len(second)] / LEVEL)       # its first sample
+    assert second_burst_peak(2.0, 6.0) == pytest.approx(0.8, abs=1e-6)
+    # 6 dB of cut decays to 5.25 dB in 100 ms: more than the 2 dB burst needs
+    assert second_burst_peak(6.0, 2.0) == pytest.approx(2.0 - 6.0 * math.exp(-0.1 / 0.75),
+                                                        abs=0.01)
+
+
+def test_an_empty_block_changes_nothing():
+    loop = fxm.AlcLoop(FS, LEVEL, overshoot_db=3.0)
+    loop.gain(np.full(1000, 2.0 * LEVEL))
+    before = (loop.cut, loop.idle, loop.burst_t, loop.cut_db_max, loop.cut_db_mean)
+    assert len(loop.gain(np.zeros(0))) == 0
+    assert (loop.cut, loop.idle, loop.burst_t, loop.cut_db_max, loop.cut_db_mean) == before
+
+
+def test_statistics_can_be_gated_like_the_pa_histogram():
+    """channel_sim leaves its cold-start blocks out of the drive percentiles; the
+    loop's cut statistics must cover the same samples."""
+    x = band_noise(FS, 300, 2700, 1.0, seed=2, rms=9000.0)
+    loop = fxm.AlcLoop(FS, LEVEL)
+    pa = _pa(loop)
+    pa.hist_on = False
+    for k in range(0, len(x), 1024):
+        pa.process(x[k:k + 1024])
+    assert loop.cut > 0.0, "the loop itself keeps running"
+    assert loop.cut_db_max == 0.0 and loop.cut_db_mean == 0.0
 
 
 def test_a_gap_shorter_than_the_rearm_time_brings_no_new_overshoot():
@@ -253,6 +295,30 @@ def test_levelled_output_is_the_wanted_sideband_of_the_gained_signal():
     d, edge = pa.gdelay, FS // 2
     ya, yr = y[d + edge:-edge], y_ref[edge:-edge - d]
     assert np.abs(w).max() > vsat, "the onset must reach the PA's limit"
+    assert 10 * np.log10(np.sum((ya - yr) ** 2) / np.sum(yr ** 2)) < -40.0
+
+
+@pytest.mark.parametrize("sideband", [True, False], ids=["ssb", "fold"])
+def test_active_loop_in_the_fold_and_in_the_analytic_output(sideband):
+    x = band_noise(FS, 150, 2900, 3.0, seed=4, rms=9000.0)
+    kw = dict(release_ms=300.0)
+    pa = fxm.EnvelopePA(FS, 20000.0, 0.0, sideband=sideband, analytic=sideband,
+                        alc=fxm.AlcLoop(FS, 15000.0, **kw))
+    ys, zs = [], []
+    for k in range(0, len(x), 1024):
+        ys.append(pa.process(x[k:k + 1024]))
+        zs.append(pa.z_out)
+    y = np.concatenate(ys)
+    assert pa.alc.cut_db_max > 3.0
+    if sideband:
+        assert np.array_equal(np.concatenate(zs).real, y), "z_out is the output's own twin"
+        return
+    z = fft_analytic(x)
+    a, _ = reference_gain(np.abs(z), FS, 15000.0, **kw)
+    w = z * a
+    y_ref = (w * am_am(np.abs(w), 20000.0, 0.0)).real          # the fold: plain real part
+    d, edge = pa.gdelay, FS // 2
+    ya, yr = y[d + edge:-edge], y_ref[edge:-edge - d]
     assert 10 * np.log10(np.sum((ya - yr) ** 2) / np.sum(yr ** 2)) < -40.0
 
 
@@ -379,6 +445,39 @@ def test_loop_config_conflicts_refuse_to_start(capsys):
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP_DRIVE_DB="6")
     assert cs.build_channel_effects() == 2
     assert "SIM_ALC_LOOP" in capsys.readouterr().err
+    # values no loop can run with are refused at start, not met as a crash later
+    for bad in ({"SIM_ALC_LOOP_DRIVE_DB": "inf"}, {"SIM_ALC_LOOP_LEVEL_DB": "-inf"},
+                {"SIM_ALC_LOOP_RELEASE_MS": "inf"}, {"SIM_ALC_LOOP_DRIVE_DB": "nan"}):
+        cs = load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP="ideal", **bad)
+        assert cs.build_channel_effects() == 2, bad
+        assert "SIM_ALC_LOOP" in capsys.readouterr().err
+
+
+def test_an_explicit_off_leaves_the_loops_knobs_inert():
+    """SIM_ALC_LOOP=off, said out loud, switches the loop off over whatever else
+    is set: a calibration does that over the caller's environment, a spec cell
+    over a profile, and ChannelConfig.to_env() writes every field. Only knobs
+    with NO SIM_ALC_LOOP at all are the mistake that is refused."""
+    for chain in ("rig", "legacy"):
+        cs = load_shipped(SIM_TX_CHAIN=chain, SIM_ALC_LOOP="off", SIM_ALC_LOOP_DRIVE_DB="6",
+                          SIM_ALC_LOOP_LEVEL_DB="-3", SIM_ALC_LOOP_RELEASE_MS="200")
+        assert not isinstance(cs.build_channel_effects(), int)
+        link = tx_only_link(cs)
+        assert link.pa is None or (link.pa.alc is None and link._alc_drive == 1.0)
+
+
+def test_a_calibration_can_switch_off_a_loop_that_a_profile_sets(tmp_path):
+    """The simulator applies a profile with setdefault, so a knob the calibration
+    removed would come straight back from the profile. Saying off is enough."""
+    prof = tmp_path / "p.toml"
+    prof.write_text('[tx]\nchain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 4.5\n')
+    cs = load_shipped(SIM_PROFILE=str(prof), SIM_ALC_LOOP="off")
+    assert cs.TX_CHAIN == "rig"
+    assert not isinstance(cs.build_channel_effects(), int)
+    assert tx_only_link(cs).pa.alc is None
+    cs = load_shipped(SIM_PROFILE=str(prof))                    # and without it, the loop
+    link = tx_only_link(cs)
+    assert link.pa.alc is not None and link._alc_drive == pytest.approx(10 ** (4.5 / 20))
 
 
 def test_unknown_loop_name_refuses_to_load():
@@ -477,8 +576,7 @@ def test_calibration_runs_with_the_loop_off(tmp_path, monkeypatch):
     assert sweep_runner.calibrate_pep("loopback", conditions=sweep_runner.STRESS_LADDER) == 0
     assert len(seen) == 3
     for env in seen:
-        assert env["SIM_ALC_LOOP"] == "off"
-        assert "SIM_ALC_LOOP_DRIVE_DB" not in env and "SIM_ALC_LOOP_LEVEL_DB" not in env
+        assert env["SIM_ALC_LOOP"] == "off"       # its other knobs are inert under off
     assert (tmp_path / "results" / "loopback_txgain.rig.txt").read_text() == "1.3171\n"
 
 

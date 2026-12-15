@@ -131,3 +131,24 @@ def test_to_env_roundtrips():
     # booleans + int-valued floats render clean
     e = ChannelConfig(sigma=1500.0, half_duplex=True).to_env()
     assert e["SIM_HALF_DUPLEX"] == "1" and e["SIGMA"] == "1500"
+
+
+def test_config_covers_every_knob_a_profile_maps():
+    """The module docstring's promise: ChannelConfig is a superset of what
+    channel_profile maps. A profile key with no field would be dropped by the
+    Channel API without a word (the ALC loop's sub-knobs were, for a day)."""
+    from skywave import channel_profile
+    from skywave.channel_config import ChannelConfig
+    mapped = {env for env, _cast in channel_profile._MAP.values()}
+    assert not mapped - set(ChannelConfig.ENV.values())
+
+
+def test_loop_knobs_roundtrip_and_default_to_an_inert_off():
+    from skywave.channel_config import ChannelConfig
+    env = {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "modern", "SIM_ALC_LOOP_DRIVE_DB": "6",
+           "SIM_ALC_LOOP_LEVEL_DB": "-3", "SIM_ALC_LOOP_RELEASE_MS": "200"}
+    out = ChannelConfig.from_env(env).to_env()
+    for k, v in env.items():
+        assert out[k] == v
+    d = ChannelConfig().to_env()
+    assert d["SIM_ALC_LOOP"] == "off" and d["SIM_ALC_LOOP_RELEASE_MS"] == ""

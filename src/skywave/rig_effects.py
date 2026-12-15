@@ -256,15 +256,18 @@ class AlcLoop:
         onto it with time constant `settle_ms`: the same envelope as
         AlcOvershoot, as a ceiling instead of a boost. So the overshoot can
         never exceed the cut being applied (a burst 2 dB into the loop cannot
-        overshoot by 7), there is none without ALC action, and none while the
-        cut from the previous burst is still held.
+        overshoot by 7), and there is none without ALC action. Cut still held
+        from the previous burst counts against it: the onset lets through only
+        as much as the new burst needs MORE cut than is held, so a louder
+        burst after a short gap still overshoots and a quieter one does not.
 
     Not modelled: the loop's AM/PM (the same gap as the PA's), and any gain
     change faster than the envelope. The gain is exact for any block size: the
     recursion is a running maximum, computed per block with no approximation.
 
     Cumulative statistics, over samples above `act_thresh`: `cut_db_mean`,
-    `cut_db_max`."""
+    `cut_db_max`. `stats_on = False` leaves blocks out of them (EnvelopePA sets
+    it from its own `hist_on`, so both skip the same cold-start blocks)."""
 
     def __init__(self, fs, level, release_ms=750.0, overshoot_db=0.0, settle_ms=10.0,
                  rearm_s=None, act_thresh=200.0):
@@ -287,6 +290,7 @@ class AlcLoop:
         self.cut_db_max = 0.0
         self._cut_sum = 0.0
         self._cut_n = 0
+        self.stats_on = True
 
     @property
     def cut_db_mean(self):
@@ -343,7 +347,7 @@ class AlcLoop:
                 cut[k0:k0 + len(seg)] = m / grow
                 prev = cut[k0 + len(seg) - 1]
             self.cut = float(prev) if prev > 1e-12 else 0.0
-        if active.any():
+        if self.stats_on and active.any():
             ca = cut[active]
             self._cut_sum += float(ca.sum())
             self._cut_n += int(ca.size)
@@ -580,6 +584,7 @@ class EnvelopePA:
         a = None
         if self.alc is not None:
             self.blk_alc_in_peak = float(mag.max()) if n else 0.0
+            self.alc.stats_on = self.hist_on
             a = self.alc.gain(mag)               # exactly 1.0 while the loop is idle
             mag = mag * a                        # the envelope the PA sees
         over = mag > self.vsat

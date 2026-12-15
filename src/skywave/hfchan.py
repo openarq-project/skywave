@@ -331,7 +331,10 @@ def main(argv=None):
         # ambiguous.)
         if "alc" in from_profile and not typed("--tx-alc", "--tx-alc"):
             a.alc = None
-        if "alc_loop" in from_profile and not typed("--tx-alc-loop", "--tx-alc-"):
+        # A profile's ALC LOOP is not dropped: the loop exists only in the rig
+        # chain, channel_sim refuses it on the legacy one, and so does the check
+        # below. (An "off" loop asks for nothing and passes.)
+        if str(a.alc_loop or "off").split(",")[0].strip().lower() == "off":
             a.alc_loop = None
         if "tx_ssbfilt" in from_profile and not typed("--tx-ssbfilt", "--tx-ss"):
             a.tx_ssbfilt = None
@@ -494,10 +497,9 @@ def main(argv=None):
         if rig:                                        # an extra line; ch's four are unchanged
             band = (f"{tx_ssb.band[0]:g}-{tx_ssb.band[1]:g}" if tx_ssb is not None
                     else "off")
-            alc = (a.alc if alc_stage is not None
-                   else f"loop:{env_pa.alc_name}({env_pa.alc.describe()}),"
-                        f"drive=+{env_pa.alc_drive_db:g}dB" if env_pa.alc is not None
-                   else "off")
+            alc = (f"loop:{env_pa.alc_name}({env_pa.alc.describe()}),"
+                   f"drive=+{env_pa.alc_drive_db:g}dB" if env_pa.alc is not None
+                   else a.alc if alc_stage is not None else "off")
             print(f"hfchan: tx_chain: rig  tx_ssbfilt: {band}  alc: {alc}  "
                   f"pa: {env_pa.describe()}", file=sys.stderr)
     return 0
@@ -542,15 +544,17 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
                  f"of --pa-rapp) must be in (0, 32767] (got {vsat:g}): the output "
                  "is int16 and full scale is the PEP reference")
     loop = None
+    if a.alc_loop is not None and str(a.alc_loop).split(",")[0].strip().lower() == "off":
+        a.alc_loop = None                    # an explicit off: no loop, its numbers inert
     if a.alc_loop is not None:
         want = "--tx-alc-loop wants NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]"
-        if alc_stage is not None:
+        if alc_stage is not None and alc_stage.amp != 0.0:
             sys.exit("hfchan: --tx-alc-loop carries its own burst-onset overshoot (the "
                      "preset's); give it OR --tx-alc, not both")
         parts = [v.strip() for v in str(a.alc_loop).strip().lower().split(",")]
         name = parts[0]
         if name not in ALC_LOOP_PRESETS or len(parts) > 4:
-            sys.exit(f"hfchan: {want}, NAME one of {', '.join(ALC_LOOP_PRESETS)} "
+            sys.exit(f"hfchan: {want}, NAME off or one of {', '.join(ALC_LOOP_PRESETS)} "
                      f"(got '{a.alc_loop}')")
         try:
             nums = [float(v) for v in parts[1:]]
@@ -559,8 +563,10 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
         drive_db = nums[0] if len(nums) > 0 else 3.0
         level_db = nums[1] if len(nums) > 1 else -1.0
         release_ms = nums[2] if len(nums) > 2 else None
-        if drive_db < 0.0 or level_db > 0.0 or (release_ms is not None and release_ms < 1.0):
-            sys.exit(f"hfchan: --tx-alc-loop needs DRIVE_DB >= 0 (an ALC only cuts), "
+        if not (0.0 <= drive_db <= 200.0 and -200.0 <= level_db <= 0.0
+                and (release_ms is None or 1.0 <= release_ms <= 1e7)):
+            # written so that nan and inf fail every comparison
+            sys.exit(f"hfchan: --tx-alc-loop needs finite DRIVE_DB >= 0 (an ALC only cuts), "
                      f"LEVEL_DB <= 0 (at or under the PA ceiling) and RELEASE_MS >= 1 "
                      f"(got '{a.alc_loop}')")
         loop = alc_loop_from_preset(Fs, vsat, name, level_db, release_ms)

@@ -433,11 +433,10 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         if env.get("SIM_ALC_LOOP", "").strip().lower() not in ("", "off"):
             print(f"  (SIM_ALC_LOOP={env['SIM_ALC_LOOP']} is turned off for the "
                   f"calibration run)", flush=True)
+        # An explicit off also beats a SIM_PROFILE that sets the loop, and leaves
+        # the loop's other knobs inert wherever they come from.
         if "SIM_ALC_LOOP" in env or rig:
             env["SIM_ALC_LOOP"] = "off"
-        for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
-                  "SIM_ALC_LOOP_RELEASE_MS"):
-            env.pop(k, None)
         print(f"measuring {modem} TX peak ({label}, payload={payload} B) ...", flush=True)
         kill = int(timeout) + kill_pad(cfg)
         sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
@@ -484,10 +483,11 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
               f"{sorted(ran)} -- not writing a gain for the wrong chain", flush=True)
         return 1
     if levelled:
-        print("FAIL: the sim reports the ALC loop ran (SIM_ALC_LOOP, set behind "
-              "this calibration, e.g. by an adapter's extra_env). A peak taken "
-              "after a levelling loop does not scale with the gain, so it cannot "
-              "set one -- not writing", flush=True)
+        print("FAIL: the sim reports the ALC loop ran, although this calibration "
+              "set SIM_ALC_LOOP=off (an adapter that builds its own sim "
+              "environment or passes the knob on the sim's command line can do "
+              "that). A peak taken after a levelling loop does not scale with the "
+              "gain, so it cannot set one -- not writing", flush=True)
         return 1
     if rig and empty:
         print(f"FAIL: no TX statistics from {', '.join(f'[{c}]' for c in empty)} -- "

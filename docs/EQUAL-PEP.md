@@ -176,15 +176,22 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   calibration always runs with the loop off (it turns `SIM_ALC_LOOP` off for its
   own runs, and fails if the statistics say a loop ran anyway). The loop's drive is
   its own knob, `SIM_ALC_LOOP_DRIVE_DB` (default 3), applied on top of the
-  calibrated gain, and its threshold defaults to the calibration target. A cell
-  with the loop and a cell without it therefore use the same `TXGAIN`.
+  calibrated gain. A cell with the loop and a cell without it therefore use the
+  same `TXGAIN`. The loop's threshold (`SIM_ALC_LOOP_LEVEL_DB`) defaults to -1,
+  which is the default calibration target; after a calibration with another
+  target, set it to that target, or loop-on and loop-off cells will peak at
+  different powers.
 - **Reading the rows.** With the loop on, `pa_drive_db` reads the loop's threshold
-  (-1.00, or a little over it where a preset's onset overshoot got through),
-  whatever the gain. `alc_cut_db` is the mean gain the loop took off while keyed:
-  0.00 means the drive never reached the threshold and the loop did nothing.
+  whatever the gain: -1.00 for `ideal`, up to -0.2 for `modern` where its onset
+  overshoot got through. For `legacy` it reads the onset, which can be several dB
+  above 0 (the PA limiting for the first milliseconds of a transmission), so use
+  `clip_frac` and `alc_cut_db` there. `alc_cut_db` is the mean gain the loop took
+  off while keyed: 0.00 means the drive never reached the threshold and the loop
+  did nothing.
 - **It is not equal average power.** The loop holds the peak. On a waveform with
   rare high peaks it rides them, and the average power rises with the drive depth
-  (about +2 dB at 3 dB of drive on Gaussian noise; channel-model doc, Section 6.2).
+  (about +1.8 dB at 3 dB of drive on synthetic Gaussian noise; channel-model doc,
+  Section 6.2).
   Compare modems under the loop at one stated drive depth, and do not mix loop-on
   and loop-off rows in one comparison.
 

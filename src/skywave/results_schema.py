@@ -180,6 +180,15 @@ integer -- record the change in the changelog below.
         limited (legacy: samples over the clip level; rig: envelope samples over
         VSAT). "" when the row has no stats.
     Append = no bump.
+  results-schema/1 + pa_drive_db (2026-12-15): one trailing column --
+      * `pa_drive_db` -- under tx_chain=rig, the same PA-input envelope peak as
+        `pa_in_dbfs`, over the PA ceiling the cell ran (SIM_PA_VSAT, read back
+        from the sim's statistics) instead of over 32767. The rig calibration
+        target is dB below that ceiling (owner ruling 2026-12-15), so this is
+        the column to compare with it: -1.00 is a cell at the default target,
+        0.00 is the ceiling, above 0 the PA is limiting. Equal to `pa_in_dbfs`
+        at the default ceiling. "" for legacy rows.
+    Append = no bump.
 """
 import csv
 import json
@@ -206,6 +215,7 @@ COLUMNS = [
     "seed",
     "tx_chain",
     "pa_in_dbfs", "clip_frac",
+    "pa_drive_db",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -232,6 +242,7 @@ COLUMN_TYPES = {
     "seed": int,
     "tx_chain": str,
     "pa_in_dbfs": float, "clip_frac": float,
+    "pa_drive_db": float,
 }
 
 

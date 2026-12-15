@@ -44,18 +44,19 @@ dB.
 
 The simulator has two transmit-chain orders (`SIM_TX_CHAIN`, channel-model doc
 Section 6.4), and they measure the peak at different points. Under the default
-`legacy` chain `robust_peak` is a sample peak taken before the TX passband filter.
-Under `rig` it is the peak of the RF envelope at the PA output, after the filter:
-the PEP the transmitter emits. The same modem therefore calibrates to a different
-`TXGAIN` under each, and the two are kept in separate files:
+`legacy` chain the calibration scales a sample peak taken before the TX passband
+filter. Under `rig` it scales the peak of the RF envelope at the PA input, after
+the filter. The same modem therefore calibrates to a different `TXGAIN` under
+each, and the two are kept in separate files:
 
     results/<modem>_txgain.txt        legacy (the default)
     results/<modem>_txgain.rig.txt    SIM_TX_CHAIN=rig
+    results/<modem>_txgain.rig.json   the record of the rig calibration
 
-`--calibrate-pep` writes the file for the chain it ran under, so calibrate for
-`rig` with the knob set:
+The calibration writes the file for the chain it ran under. Under `rig` only the
+stressed ladder writes one (see "Calibrating under `rig`" below):
 
-    SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep <modem>
+    SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep-stressed <modem>
 
 `sweep_runner` reads the file for the chain each cell runs, including a cell that
 selects the chain through its spec `env` or a profile. A spec that uses `rig`
@@ -78,7 +79,8 @@ ALC. Under `legacy` the peak was taken before the filter, so those did not matte
 under `rig` a cell that changes them is driven differently from the calibration run
 (about +0.8 dB for the `narrow` filter on an OFDM-like signal, as measured in review). The file
 is keyed by chain only, so the runner cannot catch this. Each row records
-`pa_in_dbfs`, the envelope peak that actually reached the PA input, and
+`pa_drive_db`, the envelope peak that actually reached the PA input against the PA
+ceiling (and `pa_in_dbfs`, the same peak against the cable's full scale), and
 `clip_frac`: check them against the calibration target rather than assuming it
 held. `SIM_TXGAIN_A`/`SIM_TXGAIN_B`, which override the drive per station, are
 likewise not covered by the calibration gates.
@@ -87,19 +89,77 @@ Under `rig` the calibration scales the envelope peak at the PA **input**
 (`pa_in_robust_peak` in the statistics), not the output peak. The output is capped
 at the PA ceiling, so it reads as exactly full scale for any modem that already
 reaches the ceiling at `TXGAIN=1.0`, however far over it is. With the default PA (a
-hard limit at `SIM_PA_VSAT=32767`) and the default target of -1 dBFS, a calibrated
+hard limit at `SIM_PA_VSAT=32767`) and the default target of -1 dB, a calibrated
 modem's envelope peaks then sit 1 dB under the ceiling and the PA is transparent at
 the calibrated drive. With a Rapp curve (`SIM_PA_P=2`) the same drive is about 1 dB
 into compression at the peaks, so the emitted peak is about 2 dB under the ceiling;
 equal drive into the PA, not equal emitted PEP, is what the calibration then gives.
 
-The peak is the single largest envelope sample of the calibration run, in both
-chains. It varies by a few tenths of a dB between runs of a multicarrier modem, so
-one calibration cannot support a comparison at that scale; and under `rig` a
-hard-keyed burst's edge spike can set it (channel-model doc, Section 6.3). The
-statistics file also carries `pa_in_p999` and `pa_in_p9999`, percentiles of the
-same envelope that are steadier; using one of them as the calibration statistic is
-an open decision.
+## Calibrating under `rig`
+
+Three rules apply under `rig` that do not apply under `legacy` (decided
+2026-12-15, from the first bench run with a real modem).
+
+**Only the ladder writes a gain file.** Under `legacy` a modem that normalises its
+own sample peak shows the same peak in every mode, and the plain run is
+representative. Under `rig` the peak is the envelope after the TX filter, and that
+depends on the mode. armstrong on bench4 (build `d1a1384f`, 2026-12-15):
+
+| Ladder condition | Legacy sample peak | `rig` envelope peak |
+|---|---|---|
+| clean | -5.3 dBFS | -4.83 dBFS |
+| noisy (sigma 7000) | -5.3 dBFS | -3.39 dBFS |
+| `poor` fade | -5.3 dBFS | -3.53 dBFS |
+
+The clean run alone would have set the gain 1.44 dB too high for the robust mode.
+So under `rig` plain `--calibrate-pep` measures, prints the gain that one run would
+give, writes nothing, and exits with status 2. To use a single-condition gain on
+purpose, pass it as `TXGAIN` with `SKYW_TXGAIN_CHAIN=rig`.
+
+**Every rung must measure something.** If a ladder condition leaves no transmit
+statistics, the `rig` calibration fails and writes nothing. The gain is only as
+good as the modes the ladder reached, and the harness cannot see modes, only
+conditions. A modem whose hottest mode the ladder does not provoke is still
+over-driven in a cell that does reach it; `pa_drive_db` (below) shows that per row.
+
+**The target is measured from the PA ceiling.** The target (default -1) is dB below
+`SIM_PA_VSAT`, the level the PA limits the envelope at, as the simulator reports
+it. At the default ceiling of 32767 this is the same number as before. Each row's
+`pa_drive_db` column is the envelope peak that reached the PA input, against the
+ceiling that cell ran: -1.00 is a cell on the default target, 0.00 is the ceiling,
+and above 0 the PA is limiting. The gain is not rescaled per cell, so a spec that
+lowers `SIM_PA_VSAT` on a fixed gain drives the PA harder, and the column says by
+how much.
+
+### The record, and the choice of statistic
+
+A `rig` calibration writes `results/<modem>_txgain.rig.json` beside the gain file.
+It holds every measurement (condition, direction, peak, 99.99th and 99.9th
+percentile of the envelope, PAPR), which one set the gain, the target, the ceiling,
+and the gain each statistic would have given. The same table is printed:
+
+    armstrong: max pa_in_peak=22173 (-3.4 dB re PA VSAT=32767) from [sigma=7000 fade=off] .11, ...
+      each statistic, as its maximum over the ladder:
+        max sample            22173   -3.39 dB re VSAT  TXGAIN=1.3171  (written)
+        99.99th percentile    20321   -4.15 dB re VSAT  TXGAIN=1.4371  (+0.76 dB hotter, not written)
+        99.9th percentile     19184   -4.65 dB re VSAT  TXGAIN=1.5223  (+1.26 dB hotter, not written)
+
+The gain written is always the one from the largest envelope sample, which is the
+only statistic that guarantees no measured mode exceeds the target. That sample is
+one sample, with two consequences:
+
+- A hard-keyed burst's edge spike can set it (channel-model doc, Section 6.3).
+- It depends on the data sent. Across twenty different 10 s noise-like signals
+  (300-2700 Hz, synthetic, measured 2026-12-15) the largest sample had a standard
+  deviation of 0.7 dB, against 0.13 dB for the 99.99th percentile and 0.08 dB for
+  the 99.9th. A calibration with a different payload can therefore land a few
+  tenths of a dB away. Repeating the same calibration does not show this: with a
+  deterministic modem on the virtual clock, four repeats on bench4 gave the
+  identical gain under each chain.
+
+Whether to calibrate on a percentile instead is undecided, and waits on more than
+one modem having run under `rig`. The table is printed every time so that the
+difference is on record for each modem.
 
 ## Scope: which modes it measures
 
@@ -112,7 +172,8 @@ drops to it. If a modem scales every waveform to a common peak -- as HF modems t
 the PEP limit usually do -- one clean run is representative and this does not matter;
 otherwise it can.
 
-To key the gain to the peak across the modem's whole mode set, use the stressed variant:
+To key the gain to the peak across the modem's whole mode set, use the stressed variant
+(under `rig` it is the only variant that writes a gain file):
 
     skywave-sweep --calibrate-pep-stressed <modem> [target_dbfs]
 
@@ -130,9 +191,14 @@ than the clean run, so it is the once-per-build thorough calibration while plain
   clipping-policy change).
 - `EQUAL_GAIN=1` forces `TXGAIN=1.0` for every modem regardless of the cal files --
   the uncalibrated baseline.
-- The target is referenced to the int16 full-scale rail. Do not retarget it casually:
-  it rescales the SNR meaning of every noise level already in use (channel-model doc,
-  Section 6.1).
+- Under `legacy` the target is referenced to the int16 full-scale rail; under `rig`
+  to the PA ceiling (`SIM_PA_VSAT`, the same level by default). Do not retarget it
+  casually: it rescales the SNR meaning of every noise level already in use
+  (channel-model doc, Section 6.1).
+- The two chains do not put the same average power on the channel at one noise
+  level. On bench4 (2026-12-15) armstrong's `rig` rows carried 1.9 dB less average
+  power than its `legacy` rows and read 2 dB lower `snr3k`, because the `rig` gain
+  is set by the envelope peak of its hottest mode. Compare modems within one chain.
 - The in-process reference adapter (`loopback`) has no real transmit chain, so there
   is nothing to calibrate -- `--calibrate-pep` only applies to modems that put audio
   through the channel.

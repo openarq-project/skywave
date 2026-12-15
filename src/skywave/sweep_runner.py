@@ -43,7 +43,9 @@ Usage: skywave-sweep <modem> <cells.json> <out.csv> [tag]
           is driven at equal PEP across modems; see docs/EQUAL-PEP.md)
        skywave-sweep --calibrate-pep-stressed <modem> [target_dbfs]
          (same, but the MAX peak over a clean/AWGN/fading ladder, so a slower mode with a
-          higher peak is not missed -- slower, more thorough)
+          higher peak is not missed -- slower, more thorough. Under SIM_TX_CHAIN=rig
+          this is the ONLY form that writes a gain file: the plain run measures and
+          prints, and writes nothing)
   (equivalently `python -m skywave.sweep_runner ...` from a source checkout.)
   modem: a key in the adapter registry — the built-ins (loopback, mercury, armstrong,
   ardop) plus anything
@@ -257,12 +259,22 @@ def txgain_path(modem, env=None):
 
     One file per chain because the two chains measure the peak at different
     points: legacy takes a SAMPLE peak before the TX rig filter, rig takes the RF
-    ENVELOPE peak at the PA output, after it. For the same modem they give
-    different gains, so a shared file would have a rig calibration silently
+    ENVELOPE peak at the PA input, after that filter. For the same modem they
+    give different gains, so a shared file would have a rig calibration silently
     re-drive every legacy campaign (and the reverse)."""
     chain = resolved_tx_chain(env)
     sfx = "" if chain == "legacy" else f".{chain}"
     return os.path.join(BENCH_ROOT, "results", f"{modem}_txgain{sfx}.txt")
+
+
+def txgain_record_path(modem, env=None):
+    """The record a rig calibration writes beside its gain file
+    (results/<modem>_txgain.rig.json): every ladder measurement, which one set
+    the gain, the target and the PA ceiling it refers to, and the gain each
+    candidate statistic would have given. The gain file itself stays a bare
+    number, because modem_txgain exports its text as TXGAIN and launchers outside
+    this package read it too. Legacy calibrations write no record."""
+    return os.path.splitext(txgain_path(modem, env))[0] + ".json"
 
 
 def modem_txgain(modem, env=None):
@@ -332,7 +344,7 @@ def require_txgain_or_die(modem, env=None):
            f"SKYW_ALLOW_UNCALIBRATED=1 for a DELIBERATE uncalibrated smoke.")
     if chain != "legacy":
         msg += (f" (SIM_TX_CHAIN={chain} has its own calibration: run "
-                f"--calibrate-pep with SIM_TX_CHAIN={chain} set. The legacy "
+                f"--calibrate-pep-stressed with SIM_TX_CHAIN={chain} set. The legacy "
                 f"{modem}_txgain.txt is not valid for it.)")
     if os.environ.get("SKYW_ALLOW_UNCALIBRATED", "0").strip() == "1":
         print(f"WARNING (SKYW_ALLOW_UNCALIBRATED=1): {msg}", flush=True)
@@ -366,13 +378,34 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     plus the fastest data mode. Pass STRESS_LADDER (--calibrate-pep-stressed) to drive the
     modem through its whole mode set so a slower mode with a higher peak is not missed;
     that path also uses a larger payload so the controller climbs to the top mode.
+
+    Under SIM_TX_CHAIN=rig three more rules apply (owner ruling 2026-12-15). The
+    legacy path is not touched by any of them.
+      * Only a ladder (two or more conditions) writes the gain file. The peak is
+        the RF envelope after the TX filter, and that depends on the mode sent:
+        armstrong d1a1384f on bench4 (2026-12-15) peaked 1.44 dB higher in its
+        robust mode than in the modes a clean run reaches, where its legacy
+        sample peak was the same in every condition. A single-condition run
+        measures, prints the gain it would give, writes nothing and returns 2.
+      * Every condition must leave statistics, or nothing is written: a rung
+        that measured nothing is a hole in the coverage the ladder exists for.
+      * The target is dB below the PA ceiling the sim reports (SIM_PA_VSAT), not
+        below the cable's full scale, and a record of every measurement goes to
+        txgain_record_path(): which condition set the gain, and the gain the
+        99.99th and 99.9th percentiles of the envelope would have given.
     """
     cfg = resolve_adapter(modem)
     conds = conditions or [{"sigma": 0}]
+    want = resolved_tx_chain()  # the chain this process's environment asks for
+    rig = want != "legacy"
     peak = 0.0
     papr = 0.0
     peak_from = ""
+    peak_dir = ""
     ran = set()                 # the chain(s) the sim REPORTS having run
+    seen = []                   # rig: one entry per (condition, direction) measured
+    empty = []                  # conditions that left no usable statistics
+    vsats = set()               # rig: the PA ceiling(s) the sim reports
     for i, cond in enumerate(conds):
         sigma = cond.get("sigma", 0)
         watt = cond.get("watterson", "off")
@@ -395,6 +428,7 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         kill = int(timeout) + kill_pad(cfg)
         sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
                cwd=BENCH_ROOT, env=skywave.child_env(env))
+        measured = 0
         for sfx in (".11", ".22"):                 # both directions
             try:
                 d = json.load(open(stats + sfx))
@@ -406,35 +440,109 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
                   f"{'pa_in_peak' if 'pa_in_robust_peak' in d else 'robust_peak'}={rp:.0f} "
                   f"({20 * math.log10(max(rp, 1) / 32767):+.1f} dBFS)  "
                   f"papr={d.get('papr_robust_db', 0):.1f} dB", flush=True)
+            measured += rp > 0
+            if "pa_in_robust_peak" in d and rp > 0:
+                vsats.add(float(d.get("pa_vsat", 32767.0) or 32767.0))
+                rec = {"condition": label, "dir": sfx, "peak": rp}
+                if "pa_in_p9999" in d and "pa_in_p999" in d:
+                    rec["p9999"] = float(d["pa_in_p9999"])
+                    rec["p999"] = float(d["pa_in_p999"])
+                rec["papr_db"] = round(float(d.get("papr_robust_db", 0.0)), 2)
+                seen.append(rec)
             if rp > peak:
                 peak, papr, peak_from = rp, float(d.get("papr_robust_db", 0.0)), label
+                peak_dir = sfx
+        if not measured:
+            empty.append(label)
         if len(conds) > 1:
             between_cell_cleanup()                 # clear the rig between conditions
     if peak <= 0:
         print(f"FAIL: no TX peak measured for {modem} -- did it connect and transmit? "
               f"(check {LOGDIR})", flush=True)
         return 1
-    gain = (10.0 ** (target_dbfs / 20.0)) * 32767.0 / peak
     # One file per transmit chain (txgain_path). The file is named from this
     # process's environment; the runs say which chain they actually used. If the
     # two disagree (an adapter's extra_env, a profile resolved differently) the
     # measurement would be filed under the wrong chain, so stop instead.
-    want = resolved_tx_chain()
     if ran - {want}:
         print(f"FAIL: calibrating for tx_chain={want} but the sim reports "
               f"{sorted(ran)} -- not writing a gain for the wrong chain", flush=True)
         return 1
+    if rig and empty:
+        print(f"FAIL: no TX statistics from {', '.join(f'[{c}]' for c in empty)} -- "
+              f"under tx_chain={want} the gain is only as good as the modes the "
+              f"ladder reached, so a rung that measured nothing writes no gain "
+              f"(check {LOGDIR})", flush=True)
+        return 1
+    if rig and len(vsats) > 1:
+        print(f"FAIL: the runs report more than one PA ceiling "
+              f"({', '.join(f'{v:g}' for v in sorted(vsats))}) -- one target cannot "
+              f"refer to both", flush=True)
+        return 1
+    # The reference the target is measured from. Legacy: the int16 rail. Rig: the
+    # ceiling the PA limits the RF envelope at, as the sim reports it (an adapter's
+    # extra_env can set it, so this process's environment is not the authority).
+    ref = next(iter(vsats)) if rig and vsats else 32767.0
+    scale = (10.0 ** (target_dbfs / 20.0)) * ref
+    gain = scale / peak
+    src = f" from [{peak_from}]" if len(conds) > 1 else ""
+    if rig and len(conds) < 2:
+        print(f"\n{modem}: max pa_in_peak={peak:.0f} "
+              f"({20 * math.log10(peak / ref):+.1f} dB re PA VSAT={ref:g}), "
+              f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f} for the modes this one "
+              f"run reached.\n"
+              f"NOT WRITTEN. Under tx_chain={want} the envelope peak depends on the "
+              f"mode the modem sends, and one condition does not reach them all "
+              f"(armstrong, bench4 2026-12-15: the clean run alone set the gain "
+              f"1.44 dB hot). Run --calibrate-pep-stressed to write "
+              f"{txgain_path(modem)}. To use this number on purpose, pass "
+              f"TXGAIN={gain:.4f} with SKYW_TXGAIN_CHAIN={want}.", flush=True)
+        return 2
     out = txgain_path(modem)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "w") as f:
-        f.write(f"{gain:.4f}\n")
-    src = f" from [{peak_from}]" if len(conds) > 1 else ""
-    print(f"\n{modem}: max robust_peak={peak:.0f} "
-          f"({20 * math.log10(max(peak, 1) / 32767):+.1f} dBFS){src}, "
-          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS"
-          + ("" if want == "legacy" else f", tx_chain={want}, peak at the PA input")
-          + ")", flush=True)
-    print(f"wrote {out}", flush=True)
+    if not rig:
+        with open(out, "w") as f:
+            f.write(f"{gain:.4f}\n")
+        print(f"\n{modem}: max robust_peak={peak:.0f} "
+              f"({20 * math.log10(max(peak, 1) / 32767):+.1f} dBFS){src}, "
+              f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dBFS)",
+              flush=True)
+        print(f"wrote {out}", flush=True)
+        return 0
+    # Rig: what the 99.99th and 99.9th percentiles of the same envelope would
+    # give, each taken as its maximum over the ladder like the peak. Reported in
+    # every calibration so the choice of statistic stays visible; only `max` is
+    # written. Offered only when every measurement carries the percentiles.
+    stats_max = [("max", "max sample", peak)]
+    if seen and all("p9999" in r for r in seen):
+        stats_max += [("p9999", "99.99th percentile", max(r["p9999"] for r in seen)),
+                      ("p999", "99.9th percentile", max(r["p999"] for r in seen))]
+    gain_if = {key: float(f"{scale / level:.4f}") for key, _name, level in stats_max}
+    record = {
+        "modem": modem, "tx_chain": want, "statistic": "max",
+        "gain": float(f"{gain:.4f}"),
+        "target_db": float(target_dbfs), "target_ref": "pa_vsat", "pa_vsat": ref,
+        "set_by": {"condition": peak_from, "dir": peak_dir, "peak": peak},
+        "gain_if": gain_if, "payload": payload, "conditions": seen,
+        "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    rec_out = txgain_record_path(modem)
+    for path, text in ((rec_out, json.dumps(record, indent=1) + "\n"),
+                       (out, f"{gain:.4f}\n")):      # the record first: a gain
+        with open(path + ".tmp", "w") as f:          # file never lacks its record
+            f.write(text)
+        os.replace(path + ".tmp", path)
+    print(f"\n{modem}: max pa_in_peak={peak:.0f} "
+          f"({20 * math.log10(peak / ref):+.1f} dB re PA VSAT={ref:g}){src} {peak_dir}, "
+          f"PAPR={papr:.1f} dB  ->  TXGAIN={gain:.4f}  (target {target_dbfs:+.0f} dB "
+          f"re PA VSAT={ref:g}, tx_chain={want}, peak at the PA input)", flush=True)
+    print(f"  each statistic, as its maximum over the ladder:", flush=True)
+    for key, name, level in stats_max:
+        note = ("written" if key == "max"
+                else f"{20 * math.log10(peak / level):+.2f} dB hotter, not written")
+        print(f"    {name:<19}{level:>8.0f}  {20 * math.log10(level / ref):+6.2f} dB "
+              f"re VSAT  TXGAIN={gain_if[key]:.4f}  ({note})", flush=True)
+    print(f"wrote {out}\nwrote {rec_out}", flush=True)
     return 0
 
 
@@ -754,11 +862,17 @@ def drive_cols(stats):
     pa_in_dbfs is the envelope peak going INTO the PA: the quantity the rig
     calibration put on its target, so a row whose TX filter, ALC or gain differs
     from the calibration run's shows it here. peak_dbfs cannot: it is the PA
-    output and reads 0.00 at any over-drive. clip_frac says how much of the time
+    output and reads 0.00 at any over-drive. pa_drive_db is the same peak
+    against the PA ceiling the cell ran (the sim's pa_vsat): the reference the
+    rig calibration target uses, so this is the column to hold against that
+    target. The two are equal at the default ceiling and differ by the ceiling
+    in dBFS otherwise. clip_frac says how much of the time
     the PA was limiting (both chains write it). Blank when the stats lack them."""
     pin = float(stats.get("pa_in_robust_peak", 0) or 0)
+    vsat = float(stats.get("pa_vsat", 32767.0) or 32767.0)
     cf = stats.get("clip_frac", "")
     return {"pa_in_dbfs": round(20 * math.log10(pin / 32767.0), 2) if pin > 0 else "",
+            "pa_drive_db": round(20 * math.log10(pin / vsat), 2) if pin > 0 else "",
             "clip_frac": float(f"{float(cf):.3g}") if str(cf) != "" else ""}
 
 

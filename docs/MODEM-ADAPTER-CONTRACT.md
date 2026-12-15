@@ -121,6 +121,8 @@ Downstream tooling should prefer this; the RESULT line stays for the current par
 4. Optionally calibrate its drive to equal PEP: `skywave-sweep --calibrate-pep <mymodem>`
    writes `results/<mymodem>_txgain.txt`, applied automatically in every cross-modem
    campaign so all modems transmit at a matched peak power. See docs/EQUAL-PEP.md.
+   (Under `SIM_TX_CHAIN=rig` use `--calibrate-pep-stressed`: the plain form measures
+   but writes no gain file there.)
 
 Nothing else changes: the channel, transports, A/B drivers, and scoring are all reused.
 

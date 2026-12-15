@@ -272,8 +272,9 @@ Under `legacy` it is a sample peak taken after the PA and before the TX
 passband filter. Under `rig` it is the peak of the RF envelope at the PA
 output, after the filter, which is the PEP that leaves the transmitter. The
 two give different numbers for the same modem, so a drive calibrated under
-one chain is not a calibration for the other; `skywave-sweep
---calibrate-pep` keeps a separate file per chain (see the equal-PEP doc).
+one chain is not a calibration for the other; the calibration keeps a
+separate file per chain, and under `rig` only `skywave-sweep
+--calibrate-pep-stressed` writes one (see the equal-PEP doc).
 Under `rig` the statistics also record the envelope peak at the PA input,
 which is what the calibration scales: the output peak is capped at VSAT and
 cannot say how far over a modem is.
@@ -571,14 +572,17 @@ modem, and the elliptic filter is not selectable in the simulator
 range over filter order rather than one number.
 
 The answer also depends on what "peak" means. The equal-PEP calibration
-(Section 6.1) keys the drive to the single largest envelope sample of one
-run. That figure varies by a few tenths of a dB from run to run for a
-multicarrier waveform, and a hard-keyed burst's sub-millisecond edge spike
-can set it for the whole run (the burst-edge note in Section 6.3). The
-statistics also record the 99.9 % and 99.99 % points of the PA-input
-envelope (`pa_in_p999`, `pa_in_p9999`, taken after the cold-start blocks
-the robust peak also skips), which do neither; they are reported and not
-yet used by the calibration.
+(Section 6.1) keys the drive to the single largest envelope sample over
+its ladder of conditions. That figure depends on the data sent (0.7 dB
+standard deviation across twenty different 10 s noise-like signals,
+synthetic, measured 2026-12-15), although an identical run repeats it
+exactly. A hard-keyed burst's sub-millisecond edge spike can also set it
+for the whole run (the burst-edge note in Section 6.3). The statistics
+record the 99.9 % and 99.99 % points of the PA-input envelope as well
+(`pa_in_p999`, `pa_in_p9999`, taken after the cold-start blocks the robust
+peak also skips), which moved 0.08 and 0.13 dB in the same test. The `rig`
+calibration prints the gain each would give and writes only the one from
+the largest sample (see the equal-PEP doc).
 
 After the PA. The fade and the frequency offset are multiplications of the
 complex (analytic) signal. Under `legacy` each forms that signal for itself,

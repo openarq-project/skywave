@@ -709,14 +709,19 @@ def test_resumed_corpus_keeps_its_own_header(tmp_path, capsys):
 
 def _fake_calibration(monkeypatch, tmp_path, stats_by_dir):
     """Point the runner at tmp_path and replace the modem run with one that drops
-    the given per-direction stats where the sim would have written them."""
+    the given per-direction stats where the sim would have written them.
+    `stats_by_dir` is {".11": stats, ...}, or a function of the run's environment
+    returning that, so a ladder can give each condition its own numbers. The
+    between-condition cleanup (a pattern kill and a sleep) is stubbed out."""
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(sweep_runner, "between_cell_cleanup", lambda: None)
     (tmp_path / "logs").mkdir(exist_ok=True)
 
     def fake_run(argv, cwd=None, env=None, **kw):
         if argv and argv[0] == "timeout":
-            for sfx, d in stats_by_dir.items():
+            per_dir = stats_by_dir(env) if callable(stats_by_dir) else stats_by_dir
+            for sfx, d in per_dir.items():
                 with open(env["NP_STATS"] + sfx, "w") as f:
                     json.dump(d, f)
         return type("P", (), {"returncode": 0})()
@@ -742,7 +747,8 @@ def test_calibrate_pep_rig_uses_the_pa_input_peak_and_its_own_file(tmp_path, mon
     _fake_calibration(monkeypatch, tmp_path, {
         ".11": {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 35194,
                 "papr_robust_db": 9.0}})
-    assert sweep_runner.calibrate_pep("loopback") == 0
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
     got = (tmp_path / "results" / "loopback_txgain.rig.txt").read_text().strip()
     assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 35194, abs=1e-4)
     # the legacy calibration is untouched
@@ -753,15 +759,18 @@ def test_calibrate_pep_rig_uses_the_pa_input_peak_and_its_own_file(tmp_path, mon
     ("rig", {"robust_peak": 17232}),                               # sim ran legacy
     (None, {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 30000}),
 ], ids=["asked-rig-ran-legacy", "asked-legacy-ran-rig"])
-def test_calibrate_pep_refuses_a_chain_mismatch(tmp_path, monkeypatch, env_chain, stats):
+def test_calibrate_pep_refuses_a_chain_mismatch(tmp_path, monkeypatch, capsys,
+                                                env_chain, stats):
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     if env_chain:
         monkeypatch.setenv("SIM_TX_CHAIN", env_chain)
     else:
         monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
     _fake_calibration(monkeypatch, tmp_path, {".11": stats})
-    assert sweep_runner.calibrate_pep("loopback") == 1
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
     assert not (tmp_path / "results").exists() or not list((tmp_path / "results").iterdir())
+    assert "not writing a gain for the wrong chain" in capsys.readouterr().out
 
 
 def test_rig_cell_without_rig_calibration_stops_at_load(tmp_path, monkeypatch):
@@ -904,12 +913,26 @@ def test_uncalibrated_warning_is_printed_once(tmp_path, monkeypatch, capsys):
 
 
 def test_drive_columns_from_stats():
-    assert sweep_runner.drive_cols({}) == {"pa_in_dbfs": "", "clip_frac": ""}
+    blank = {"pa_in_dbfs": "", "pa_drive_db": "", "clip_frac": ""}
+    assert sweep_runner.drive_cols({}) == blank
     assert sweep_runner.drive_cols({"clip_frac": 0.0123456, "robust_peak": 30000}) == \
-        {"pa_in_dbfs": "", "clip_frac": 0.0123}
+        dict(blank, clip_frac=0.0123)
     d = sweep_runner.drive_cols({"tx_chain": "rig", "pa_in_robust_peak": 36768,
                                  "robust_peak": 32767, "clip_frac": 0.2})
-    assert d == {"pa_in_dbfs": 1.0, "clip_frac": 0.2}     # 1 dB over: visible per row
+    # 1 dB over: visible per row. Stats without pa_vsat mean the default ceiling.
+    assert d == {"pa_in_dbfs": 1.0, "pa_drive_db": 1.0, "clip_frac": 0.2}
+
+
+def test_drive_column_is_relative_to_the_pa_ceiling():
+    """pa_in_dbfs is against the cable's full scale; pa_drive_db is against the PA
+    ceiling the cell ran, which is the reference the rig calibration target uses.
+    A cell that halves SIM_PA_VSAT on an unchanged gain is 6 dB harder into its PA,
+    and only pa_drive_db says so."""
+    d = sweep_runner.drive_cols({"tx_chain": "rig", "pa_in_robust_peak": 14603,
+                                 "pa_vsat": 16384.0, "clip_frac": 0.0})
+    assert d["pa_in_dbfs"] == -7.02
+    assert d["pa_drive_db"] == -1.0
+    assert "pa_drive_db" in COLUMNS and COLUMNS.index("pa_drive_db") > COLUMNS.index("tx_chain")
 
 
 def test_calibration_never_reads_a_previous_runs_stats(tmp_path, monkeypatch):
@@ -921,3 +944,166 @@ def test_calibration_never_reads_a_previous_runs_stats(tmp_path, monkeypatch):
     stale.write_text(json.dumps({"robust_peak": 17232}))
     assert sweep_runner.calibrate_pep("loopback") == 1
     assert not (tmp_path / "results").exists()
+
+
+# ---- rig calibration: ladder only, a record of what set the gain, target against
+# ---- the PA ceiling (owner ruling 2026-12-15, Call 3) ---------------------------
+
+def _rig(peak, p9999=None, p999=None, papr=9.0, **more):
+    d = {"tx_chain": "rig", "robust_peak": min(peak, 32767), "pa_in_robust_peak": peak,
+         "papr_robust_db": papr}
+    if p9999 is not None:
+        d.update(pa_in_p9999=p9999, pa_in_p999=p999)
+    d.update(more)
+    return d
+
+
+# armstrong d1a1384f on bench4, 2026-12-15 (job txchain-rig-first): the six
+# statistics files of the rig ladder, keyed by (SIGMA, SIM_WATTERSON).
+BENCH4_RIG_LADDER = {
+    ("0", "off"): {".11": _rig(18785, 17800.7, 17495.9, 9.76),
+                   ".22": _rig(17939, 17903.4, 17698.5, 5.30)},
+    ("7000", "off"): {".11": _rig(22173, 20320.6, 19183.9, 8.84),
+                      ".22": _rig(17939, 17800.7, 17698.5, 5.58)},
+    ("4000", "poor"): {".11": _rig(21821, 20088.0, 19183.9, 8.70),
+                       ".22": _rig(17939, 17903.4, 17698.5, 5.57)},
+}
+
+
+def _by_condition(table):
+    return lambda env: table[(env["SIGMA"], env["SIM_WATTERSON"])]
+
+
+def _rig_results(tmp_path):
+    res = tmp_path / "results"
+    return res / "loopback_txgain.rig.txt", res / "loopback_txgain.rig.json"
+
+
+def test_plain_calibration_under_rig_measures_but_writes_no_gain(tmp_path, monkeypatch,
+                                                                capsys):
+    """Under rig the envelope peak depends on the mode sent, and one clean run
+    reaches only the clean-channel modes: on bench4 it set armstrong 1.44 dB hot.
+    The plain run still measures and prints; it must not leave a campaign gain."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _fake_calibration(monkeypatch, tmp_path, BENCH4_RIG_LADDER[("0", "off")])
+    assert sweep_runner.calibrate_pep("loopback") == 2
+    txt, rec = _rig_results(tmp_path)
+    assert not txt.exists() and not rec.exists()
+    out = capsys.readouterr().out
+    assert "--calibrate-pep-stressed" in out and "NOT WRITTEN" in out
+    assert "1.5546" in out                        # what the clean run alone would give
+    assert "SKYW_TXGAIN_CHAIN=rig" in out         # the deliberate route stays open
+
+
+def test_plain_calibration_under_rig_leaves_an_existing_gain_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    txt, rec = _rig_results(tmp_path)
+    txt.parent.mkdir()
+    txt.write_text("1.3171\n")
+    _fake_calibration(monkeypatch, tmp_path, BENCH4_RIG_LADDER[("0", "off")])
+    assert sweep_runner.calibrate_pep("loopback") == 2
+    assert txt.read_text() == "1.3171\n"
+
+
+def test_rig_ladder_reproduces_the_bench4_calibration(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _fake_calibration(monkeypatch, tmp_path, _by_condition(BENCH4_RIG_LADDER))
+    assert sweep_runner.calibrate_pep(
+        "loopback", payload=8192, conditions=sweep_runner.STRESS_LADDER) == 0
+    txt, rec = _rig_results(tmp_path)
+    assert txt.read_text() == "1.3171\n"          # the gain file stays a bare number
+    r = json.loads(rec.read_text())
+    assert r["modem"] == "loopback" and r["tx_chain"] == "rig"
+    assert r["statistic"] == "max" and r["gain"] == 1.3171
+    assert r["target_db"] == -1.0 and r["target_ref"] == "pa_vsat"
+    assert r["pa_vsat"] == 32767.0 and r["payload"] == 8192
+    assert r["set_by"] == {"condition": "sigma=7000 fade=off", "dir": ".11",
+                           "peak": 22173.0}
+    assert r["gain_if"] == {"max": 1.3171, "p9999": 1.4371, "p999": 1.5223}
+    assert len(r["conditions"]) == 6
+    assert r["conditions"][0] == {"condition": "sigma=0 fade=off", "dir": ".11",
+                                  "peak": 18785.0, "p9999": 17800.7, "p999": 17495.9,
+                                  "papr_db": 9.76}
+    out = capsys.readouterr().out
+    assert "from [sigma=7000 fade=off]" in out
+    for gain in ("1.3171", "1.4371", "1.5223"):
+        assert gain in out
+    assert "+0.76 dB" in out and "+1.26 dB" in out
+
+
+def test_rig_target_is_measured_against_the_pa_ceiling(tmp_path, monkeypatch, capsys):
+    """-1 dB means 1 dB below the ceiling the PA limits at, not below the cable's
+    full scale: with SIM_PA_VSAT=16384 the same waveform gets half the gain."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _fake_calibration(monkeypatch, tmp_path, {".11": _rig(22173, 20320.6, 19183.9,
+                                                          pa_vsat=16384.0)})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    txt, rec = _rig_results(tmp_path)
+    assert float(txt.read_text()) == pytest.approx(10 ** (-1 / 20) * 16384 / 22173, abs=1e-4)
+    assert json.loads(rec.read_text())["pa_vsat"] == 16384.0
+    assert "VSAT=16384" in capsys.readouterr().out
+
+
+def test_rig_ladder_with_a_condition_that_measured_nothing_fails(tmp_path, monkeypatch,
+                                                                 capsys):
+    """Coverage is the point of the ladder: a rung that left no statistics is a
+    hole in it, and the gain would be filed as if the modes had been seen."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    table = dict(BENCH4_RIG_LADDER)
+    table[("7000", "off")] = {}
+    _fake_calibration(monkeypatch, tmp_path, _by_condition(table))
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    txt, rec = _rig_results(tmp_path)
+    assert not txt.exists() and not rec.exists()
+    assert "sigma=7000 fade=off" in capsys.readouterr().out
+
+
+def test_rig_ladder_refuses_two_pa_ceilings(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _fake_calibration(monkeypatch, tmp_path, {".11": _rig(22173, pa_vsat=16384.0),
+                                              ".22": _rig(17939, pa_vsat=32767.0)})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    assert not _rig_results(tmp_path)[0].exists()
+
+
+def test_rig_ladder_without_percentiles_still_calibrates(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _fake_calibration(monkeypatch, tmp_path, {".11": _rig(35194)})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    r = json.loads(_rig_results(tmp_path)[1].read_text())
+    assert r["gain_if"] == {"max": r["gain"]}
+
+
+def test_legacy_calibration_is_untouched_by_the_rig_rules(tmp_path, monkeypatch, capsys):
+    """Legacy: a plain run still writes, a ladder rung with no statistics is still
+    skipped, there is no record file, and the output is what it was."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    leg = {".11": {"robust_peak": 17232, "papr_robust_db": 11.4}}
+    _fake_calibration(monkeypatch, tmp_path, leg)
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    res = tmp_path / "results"
+    assert sorted(f.name for f in res.iterdir()) == ["loopback_txgain.txt"]
+    assert capsys.readouterr().out == (
+        "measuring loopback TX peak (sigma=0 fade=off, payload=1500 B) ...\n"
+        "  [sigma=0 fade=off] .11: robust_peak=17232 (-5.6 dBFS)  papr=11.4 dB\n"
+        "\nloopback: max robust_peak=17232 (-5.6 dBFS), PAPR=11.4 dB  ->  "
+        "TXGAIN=1.6947  (target -1 dBFS)\n"
+        f"wrote {res / 'loopback_txgain.txt'}\n")
+    _fake_calibration(monkeypatch, tmp_path,
+                      lambda env: leg if env["SIGMA"] == "0" else {})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    assert sorted(f.name for f in res.iterdir()) == ["loopback_txgain.txt"]
+
+
+def test_the_runner_points_a_missing_rig_calibration_at_the_ladder(tmp_path, monkeypatch):
+    _clear_gain_env(monkeypatch)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    with pytest.raises(SystemExit) as e:
+        sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    assert "--calibrate-pep-stressed" in str(e.value)

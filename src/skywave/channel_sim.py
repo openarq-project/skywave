@@ -1628,6 +1628,10 @@ class Link:
             stats["pa"] = self.pa.describe()
             stats["pa_delay_ms"] = self.pa.delay_ms
             stats["peak_ref"] = "rf_envelope"
+            # The ceiling the PA limits the envelope at. The rig calibration
+            # target is dB below THIS, and the runner reads it from here: an
+            # adapter's extra_env can set SIM_PA_VSAT behind the runner's back.
+            stats["pa_vsat"] = PA_VSAT
             # The PA INPUT envelope peak (the drive). --calibrate-pep scales THIS
             # to its target: robust_peak above is the PA output, capped at VSAT.
             stats["pa_in_peak"] = int(self.pa_in_peak)
@@ -1636,9 +1640,11 @@ class Link:
                                              else self.pa_in_peak)
             # The same drive as a percentile of the active envelope (0.05 dB
             # bins): the level it stays under 99.9 % / 99.99 % of the time. The
-            # peak above is ONE sample, so it varies run to run (0.4 dB std on a
-            # multicarrier waveform) and a hard-keyed burst's sub-millisecond
-            # edge spike sets it; these do neither. Reported, not yet used.
+            # peak above is ONE sample, so it depends on the data sent (0.7 dB
+            # std across different noise-like signals, against 0.13 and 0.08 dB
+            # for these; an identical run repeats all three exactly) and a
+            # hard-keyed burst's sub-millisecond edge spike sets it. The rig
+            # calibration prints the gain each would give and writes the peak's.
             stats["pa_in_p999"] = round(self.pa.in_percentile(0.999, ACT_THRESH), 1)
             stats["pa_in_p9999"] = round(self.pa.in_percentile(0.9999, ACT_THRESH), 1)
             if self.txdump is not None:

@@ -390,7 +390,7 @@ class EnvelopePA:
         time it is above `floor` (the same activity gate as the TX stats), to
         0.05 dB. 0.0 with no active samples. A drive statistic that, unlike the
         single largest sample, does not hang on one sub-millisecond transient
-        and repeats from run to run."""
+        and moves little with the data sent."""
         lo = int(np.clip(np.ceil((20.0 * np.log10(max(floor, 1e-9) / self.vsat)
                                   + 70.0) * 20.0), 0, 2000))
         h = self._hbins[lo:]

@@ -282,6 +282,7 @@ def test_rig_stats_report_the_rf_envelope_and_name_the_chain(tmp_path):
     assert d["tx_chain"] == "rig"
     assert d["pa"] == "env-rapp(p=2)@16000,ssb,delay=10.6ms"
     assert d["peak_ref"] == "rf_envelope"
+    assert d["pa_vsat"] == vsat          # the ceiling the calibration target refers to
     assert 0.9 * vsat < d["robust_peak"] < vsat, "Rapp approaches VSAT, never reaches it"
     # clip_frac is a fraction of samples whatever the cable channel count
     assert d["clip_frac"] == pytest.approx(link.pa.nover / len(x))
@@ -295,7 +296,7 @@ def test_legacy_stats_carry_no_rig_keys(tmp_path):
     drive(link, cs, np.full(cs.BLOCK * 4, 5000.0))
     link.write_stats()
     d = json.load(open(stats))
-    assert not {"tx_chain", "pa", "peak_ref", "txdump_clipped"} & set(d)
+    assert not {"tx_chain", "pa", "peak_ref", "pa_vsat", "txdump_clipped"} & set(d)
 
 
 def test_rig_txdump_is_clipped_not_wrapped(tmp_path):

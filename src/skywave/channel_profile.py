@@ -25,6 +25,8 @@ Schema (all keys optional; unset -> the consumer's own default):
                env (quiet|rural|residential|city, P.372)  ·  band_mhz  ·  impulsive_vd_db
     [offset]   freq_hz  ·  clock_ppm
     [tx]       drive (== TXGAIN)  ·  pa_rapp_p  ·  alc_db
+               alc_loop (ideal|modern|legacy: the ALC levelling loop, rig chain only)
+               ·  alc_loop_drive_db  ·  alc_loop_level_db  ·  alc_loop_release_ms
                chain (legacy | rig: TX filter -> ALC -> envelope PA, the order of a
                real SSB rig; a drive calibrated for one chain is not valid for the other)
     [rx]       rig_bpf (off|default|data|narrow)  ·  pad_db  ·  agc (data|voice|1)
@@ -56,6 +58,10 @@ _MAP = {
     ("tx", "drive"): ("TXGAIN", float),
     ("tx", "pa_rapp_p"): ("SIM_PA_P", float),
     ("tx", "alc_db"): ("SIM_ALC_OVERSHOOT_DB", float),
+    ("tx", "alc_loop"): ("SIM_ALC_LOOP", str),
+    ("tx", "alc_loop_drive_db"): ("SIM_ALC_LOOP_DRIVE_DB", float),
+    ("tx", "alc_loop_level_db"): ("SIM_ALC_LOOP_LEVEL_DB", float),
+    ("tx", "alc_loop_release_ms"): ("SIM_ALC_LOOP_RELEASE_MS", float),
     ("tx", "chain"): ("SIM_TX_CHAIN", str),
     ("rx", "rig_bpf"): ("SIM_RIG_BPF", str),
     ("rx", "pad_db"): ("SIM_RX_PAD_DB", float),
@@ -194,6 +200,16 @@ def to_hfchan_defaults(prof):
     # harness-only fields they always were for hfchan.
     if "alc_db" in tx:
         d["alc"] = _fmt(float(tx["alc_db"]))
+    if str(tx.get("alc_loop", "off")).strip().lower() not in _OFF:
+        # --tx-alc-loop NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]; a later field
+        # needs the earlier ones, so they are filled with the simulator's defaults
+        parts = [str(tx["alc_loop"]).strip().lower()]
+        opt = [("alc_loop_drive_db", 3.0), ("alc_loop_level_db", -1.0),
+               ("alc_loop_release_ms", None)]
+        last = max((i for i, (k, _d) in enumerate(opt) if k in tx), default=-1)
+        for k, dflt in opt[:last + 1]:
+            parts.append(_fmt(float(tx[k])) if k in tx else _fmt(dflt))
+        d["alc_loop"] = ",".join(parts)
     # Under rig the profile's rig passband is hfchan's TX filter too, as it is the
     # simulator's (hfchan's RX filter stays ch's fixed 300-2700 Hz --ssbfilt).
     if "rig_bpf" in rx:

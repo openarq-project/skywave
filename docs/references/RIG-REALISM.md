@@ -99,7 +99,10 @@ interference is covered separately by the `SIM_QRM_*` family
 (occupancy, INR distribution, and an optional swept carrier); see the
 QRM model doc for the full parameterization.
 
-**TX/RX dynamics** (rows 12-13): `SIM_ALC_PRESET` selects a burst-onset
+**TX/RX dynamics** (rows 12-13): under `SIM_TX_CHAIN=rig`, `SIM_ALC_LOOP`
+runs the ALC as a levelling loop (closed-loop gain control with the measured
+onset overshoot; amplitude-only, so the splatter figure in row 12 is not
+reproduced). Otherwise `SIM_ALC_PRESET` selects a burst-onset
 ALC model ahead of the PA stage, `modern` (about 0.8 dB of overshoot
 over about 25 ms) or `legacy` (about 7 dB over about 2 ms, with roughly
 a 5 second re-arm time). `SIM_RX_AGC` selects a receive AGC model

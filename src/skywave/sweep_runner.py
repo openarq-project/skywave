@@ -406,6 +406,7 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     seen = []                   # rig: one entry per (condition, direction) measured
     empty = []                  # conditions that left no usable statistics
     vsats = set()               # rig: the PA ceiling(s) the sim reports
+    levelled = False            # rig: a run reports the ALC loop was on
     for i, cond in enumerate(conds):
         sigma = cond.get("sigma", 0)
         watt = cond.get("watterson", "off")
@@ -424,6 +425,19 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         # channels and a single shared file keeps only the last one's banner.
         env.setdefault("SIM_LOG", stats + ".sim.log")
         env.update(cfg["extra_env"])
+        # The ALC loop is off for a calibration, whatever the caller runs its
+        # cells with: the calibration measures the envelope the exciter presents
+        # at TXGAIN=1, and behind a levelling loop that no longer scales with the
+        # gain. One rig gain then serves loop-on and loop-off cells alike (the
+        # loop's drive is its own knob, on top of this gain).
+        if env.get("SIM_ALC_LOOP", "").strip().lower() not in ("", "off"):
+            print(f"  (SIM_ALC_LOOP={env['SIM_ALC_LOOP']} is turned off for the "
+                  f"calibration run)", flush=True)
+        if "SIM_ALC_LOOP" in env or rig:
+            env["SIM_ALC_LOOP"] = "off"
+        for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
+                  "SIM_ALC_LOOP_RELEASE_MS"):
+            env.pop(k, None)
         print(f"measuring {modem} TX peak ({label}, payload={payload} B) ...", flush=True)
         kill = int(timeout) + kill_pad(cfg)
         sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
@@ -435,6 +449,7 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
             except (OSError, ValueError):
                 continue
             ran.add(tx_chain_col(d))
+            levelled = levelled or "alc_loop" in d
             rp = calib_peak(d)
             print(f"  [{label}] {sfx}: "
                   f"{'pa_in_peak' if 'pa_in_robust_peak' in d else 'robust_peak'}={rp:.0f} "
@@ -467,6 +482,12 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     if ran - {want}:
         print(f"FAIL: calibrating for tx_chain={want} but the sim reports "
               f"{sorted(ran)} -- not writing a gain for the wrong chain", flush=True)
+        return 1
+    if levelled:
+        print("FAIL: the sim reports the ALC loop ran (SIM_ALC_LOOP, set behind "
+              "this calibration, e.g. by an adapter's extra_env). A peak taken "
+              "after a levelling loop does not scale with the gain, so it cannot "
+              "set one -- not writing", flush=True)
         return 1
     if rig and empty:
         print(f"FAIL: no TX statistics from {', '.join(f'[{c}]' for c in empty)} -- "
@@ -866,14 +887,19 @@ def drive_cols(stats):
     against the PA ceiling the cell ran (the sim's pa_vsat): the reference the
     rig calibration target uses, so this is the column to hold against that
     target. The two are equal at the default ceiling and differ by the ceiling
-    in dBFS otherwise. clip_frac says how much of the time
+    in dBFS otherwise. alc_cut_db is the mean gain the ALC loop took off
+    while keyed (SIM_ALC_LOOP; blank without the loop, 0.0 when it ran and
+    never acted); with the loop on, pa_drive_db reads the loop's threshold,
+    plus any onset overshoot. clip_frac says how much of the time
     the PA was limiting (both chains write it). Blank when the stats lack them."""
     pin = float(stats.get("pa_in_robust_peak", 0) or 0)
     vsat = float(stats.get("pa_vsat", 32767.0) or 32767.0)
     cf = stats.get("clip_frac", "")
+    cut = stats.get("alc_cut_db_mean", "") if "alc_loop" in stats else ""
     return {"pa_in_dbfs": round(20 * math.log10(pin / 32767.0), 2) if pin > 0 else "",
             "pa_drive_db": round(20 * math.log10(pin / vsat), 2) if pin > 0 else "",
-            "clip_frac": float(f"{float(cf):.3g}") if str(cf) != "" else ""}
+            "clip_frac": float(f"{float(cf):.3g}") if str(cf) != "" else "",
+            "alc_cut_db": round(float(cut), 2) if str(cut) != "" else ""}
 
 
 def calib_peak(stats):

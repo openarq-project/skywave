@@ -47,9 +47,10 @@ modem TX (int16, 48 kHz)
 
   SIM_TX_CHAIN=legacy (default)        SIM_TX_CHAIN=rig
   -> ALC model (optional)              -> TX passband filter (default on)
-  -> PA on audio samples: hard clip    -> ALC model (optional)
-     at the int16 rail, or Rapp        -> PA on the RF envelope: hard limit
-     at VSAT                              or Rapp, at VSAT
+  -> PA on audio samples: hard clip    -> ALC model (optional): the onset
+     at the int16 rail, or Rapp           overshoot, or the levelling loop
+     at VSAT                           -> PA on the RF envelope: hard limit
+                                          or Rapp, at VSAT
   -> TX statistics                     -> TX statistics
   -> TX passband filter (default on)
 
@@ -313,6 +314,99 @@ block-aligned, so legacy-chain ALC results understate the overshoot by an
 amount that depends on where each burst happened to fall. That timing is
 left as it was so existing legacy output does not change.
 
+#### The ALC as a levelling loop (`SIM_ALC_LOOP`, `rig` chain only)
+
+A real ALC is a control loop: it detects the PA's forward power and cuts the
+gain of a stage ahead of the PA until the envelope peak sits at the set
+power. How a station uses it varies. Icom's IC-7300 manual says to set the
+data-mode audio level within the ALC zone, the VARA guides say about a third
+of the ALC scale, and other operators run with no ALC action at all. With no
+ALC action the gain is fixed, and a modem whose modes differ in envelope peak
+runs its cooler modes under the set power (armstrong on bench4, 2026-12-15:
+1.44 dB between its robust mode and the modes a clean channel reaches). That
+fixed-gain station is what the simulator models by default. `SIM_ALC_LOOP`
+models the other one. It is off by default, and with it off nothing in the
+`rig` chain changes.
+
+The loop is a gain on the complex envelope inside the PA stage, between the
+PA's first Hilbert transformer and its AM/AM curve, sensed on that same
+envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
+
+    ceiling = level * (1 + (10^(overshoot/20) - 1) * exp(-t / settle))
+    cut     = max(cut * exp(-1 / release), 20 log10(|z| / ceiling), 0)
+
+- It only cuts. A signal under the threshold passes untouched, and the
+  output is then bit-identical to the chain without the loop.
+- The threshold (`SIM_ALC_LOOP_LEVEL_DB`, default -1) is in dB relative to
+  `SIM_PA_VSAT`, the same reference and default as the calibration target.
+- The audio drive into the loop (`SIM_ALC_LOOP_DRIVE_DB`, default 3) is
+  applied on top of the calibrated gain. The calibration itself always runs
+  with the loop off, so one `rig` gain file serves cells with and without
+  the loop (equal-PEP doc).
+- Release is exponential in dB and runs through silence, so a gap of a few
+  release times re-arms the loop and the next burst is levelled to its own
+  peak.
+- The onset overshoot is a ceiling that starts raised at a burst's first
+  sample after a silence and decays onto the threshold. It uses the same
+  measured figures as Section 6.2's presets, but as a limit and not a boost:
+  the overshoot can never exceed the cut being applied, there is none
+  without ALC action, and none while the cut from the previous burst is
+  still held. The onset-only stage (`SIM_ALC_PRESET`,
+  `SIM_ALC_OVERSHOOT_DB`) and the loop are refused together.
+
+| `SIM_ALC_LOOP` | Onset overshoot | Re-arm | Release | Basis |
+|---|---|---|---|---|
+| `ideal` | none | n/a | 750 ms | the levelling alone |
+| `modern` | 0.8 dB over 25 ms | 85 ms | 750 ms | onset: IC-7610 (bench); release: IC-756Pro3 (scope) |
+| `legacy` | 7 dB over 2 ms | 5 s | 1700 ms | onset and re-arm: IC-706MKII (QEX); release: derived, not measured |
+
+What is and is not anchored:
+
+- The release is measured for one rig (750 ms, IC-756Pro3). Published
+  ranges run from 100 ms to several seconds. The `legacy` 1700 ms is the
+  time constant that lets 7 dB of cut decay within that rig's 5 s re-arm;
+  nobody measured it. `SIM_ALC_LOOP_RELEASE_MS` overrides it.
+- The attack is instant: no sample passes above the ceiling. A real loop
+  has latency, and what it lets through is represented only by the onset
+  ceiling.
+- The drive depth has no anchored default. "A third of the ALC scale" does
+  not convert to dB without a particular rig's meter. 3 dB is a judgment.
+- The loop is amplitude-only. A real ALC also modulates phase, and ALC
+  action on a data signal is reported to widen the transmitted spectrum
+  (G4DBN measured FT8 splatter growing from about 400 Hz to 9 kHz at
+  -60 dB). The model's gain changes pass through the PA's wanted-sideband
+  projection and produce no such splatter figure, so it understates what
+  ALC action costs a neighbour and, to some degree, the signal itself.
+
+For a modem the release matters when it is comparable to the burst and gap
+lengths. armstrong's bursts on bench4 ran 2 to 14 s with gaps of 8 to 21 s
+per direction, far longer than either release figure, so the loop re-arms in
+every gap and each burst is levelled to its own content under any preset.
+
+Levelling is not only "every mode at the set power". On a signal with rare
+high peaks the loop rides those peaks: the gain recovers between them, so
+the average power rises with the drive. Measured 2026-12-15 on 20 s of
+Gaussian band noise (150-2900 Hz, synthetic, the hottest sample set the
+given number of dB over the threshold; a modem that limits its own peaks
+will move less):
+
+| Drive over threshold | Release | Mean cut | Gain, 5th to 95th percentile | Average power against a fixed gain with the same peak | Not a scaled copy of the input |
+|---|---|---|---|---|---|
+| 1.5 dB | 750 ms | 0.16 dB | -0.58 to 0.00 dB | +1.3 dB | -32 dB |
+| 3 dB | 100 ms | 0.40 dB | -1.17 to -0.03 dB | +2.6 dB | -27 dB |
+| 3 dB | 750 ms | 0.99 dB | -1.78 to -0.39 dB | +2.0 dB | -26 dB |
+| 3 dB | 1700 ms | 1.24 dB | -2.01 to -0.68 dB | +1.8 dB | -26 dB |
+| 6 dB | 750 ms | 3.43 dB | -4.50 to -2.65 dB | +2.6 dB | -24 dB |
+
+So with the loop on, the drive depth changes how much average power a
+high-PAPR waveform puts on the channel, and it adds a slow gain wander of a
+dB or two. The last column is that wander plus the flattened peaks, as a
+fraction of the signal; most of it is slow enough for a receiver to track.
+A comparison between modems under the loop is therefore a comparison at one
+stated drive depth. Each row records the mean cut (`alc_cut_db`), and the
+statistics carry `alc_loop`, `alc_level_db`, `alc_drive_db`,
+`alc_cut_db_mean` and `alc_cut_db_max`.
+
 ### 6.3 PA nonlinearity
 
 PA saturation is modeled at the transmit side only, and is referenced to
@@ -512,7 +606,8 @@ same clip-versus-backoff tradeoff.
 
 A real SSB transmitter filters the audio first (the sideband filter in the
 exciter), the ALC acts on the filtered signal, and the PA amplifies last.
-`SIM_TX_CHAIN=rig` runs the stages in that order. The default,
+`SIM_TX_CHAIN=rig` runs the stages in that order (the ALC there is either
+the onset overshoot or the levelling loop of Section 6.2). The default,
 `SIM_TX_CHAIN=legacy`, runs the ALC and the PA first and the TX passband
 filter afterwards. Legacy stays the default because the filter is on by
 default, so changing the order would move every existing baseline; unset,
@@ -574,9 +669,10 @@ range over filter order rather than one number.
 The answer also depends on what "peak" means. The equal-PEP calibration
 (Section 6.1) keys the drive to the single largest envelope sample over
 its ladder of conditions. That figure depends on the data sent (0.7 dB
-standard deviation across twenty different 10 s noise-like signals,
-synthetic, measured 2026-12-15), although an identical run repeats it
-exactly. A hard-keyed burst's sub-millisecond edge spike can also set it
+standard deviation across twenty different 10 s Gaussian-noise signals,
+synthetic, measured 2026-12-15; Gaussian peaks are unbounded, so a modem
+that limits its own peak will move less), although an identical run repeats
+it exactly. A hard-keyed burst's sub-millisecond edge spike can also set it
 for the whole run (the burst-edge note in Section 6.3). The statistics
 record the 99.9 % and 99.99 % points of the PA-input envelope as well
 (`pa_in_p999`, `pa_in_p9999`, taken after the cold-start blocks the robust
@@ -854,9 +950,13 @@ Deliberate exclusions, and the reasoning behind each:
   dB (Section 6.4). No measured rig filter response is modelled.
 - A transmit chain for the vector (FER) adapters. They have no PA or ALC
   stage at all, so `SIM_TX_CHAIN` does not apply to them.
-- ALC as a control loop. The ALC is a measured overshoot envelope applied
-  ahead of the PA, not a loop closed around the PA output, so it does not
-  hold average power constant as drive changes.
+- ALC phase effects and attack dynamics. Under `SIM_TX_CHAIN=rig` the ALC
+  can run as a levelling loop (`SIM_ALC_LOOP`, Section 6.2), but it is
+  amplitude-only with an instant attack: no AM/PM, no loop latency beyond
+  the measured onset envelope, and none of the spectral widening that ALC
+  action on a data signal is reported to cause. Its release time is measured
+  for one rig. Under `legacy` the ALC is only the onset overshoot envelope,
+  not a loop.
 - 24-bit or float32 modem interconnect. Not modeled; int16 is the realistic
   sound-card interface real external modems actually use, and the
   quantization budget after the RX pad (Section 7.4) is already generous.

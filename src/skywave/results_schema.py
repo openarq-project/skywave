@@ -189,6 +189,14 @@ integer -- record the change in the changelog below.
         0.00 is the ceiling, above 0 the PA is limiting. Equal to `pa_in_dbfs`
         at the default ceiling. "" for legacy rows.
     Append = no bump.
+  results-schema/1 + alc_cut_db (2026-12-15): one trailing column --
+      * `alc_cut_db` -- with the ALC levelling loop on (SIM_ALC_LOOP, tx_chain=rig
+        only), the mean gain reduction in dB over the keyed samples of the
+        data-heavy direction. 0.00 = the loop ran and never had to act (the
+        drive stayed under its threshold); "" = no loop. With the loop on,
+        `pa_drive_db` reads the loop's threshold (plus any onset overshoot)
+        whatever `txgain` is, so this column, not that one, shows the drive.
+    Append = no bump.
 """
 import csv
 import json
@@ -216,6 +224,7 @@ COLUMNS = [
     "tx_chain",
     "pa_in_dbfs", "clip_frac",
     "pa_drive_db",
+    "alc_cut_db",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -243,6 +252,7 @@ COLUMN_TYPES = {
     "tx_chain": str,
     "pa_in_dbfs": float, "clip_frac": float,
     "pa_drive_db": float,
+    "alc_cut_db": float,
 }
 
 

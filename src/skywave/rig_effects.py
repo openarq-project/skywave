@@ -227,6 +227,153 @@ class AlcOvershoot:
         return w
 
 
+class AlcLoop:
+    """The ALC as a levelling loop on the RF envelope (SIM_TX_CHAIN=rig only).
+
+    A transmitter's ALC detects the PA's forward power and cuts the gain of a
+    stage ahead of the PA until the envelope peak sits at the set power. It
+    only cuts: a signal under the threshold passes untouched. `gain(mag)` takes
+    a block of the envelope |z| and returns the gain a (0 < a <= 1) to put on
+    z. EnvelopePA(alc=...) is the caller; the loop has no signal path of its
+    own and adds no delay.
+
+    The law, per sample, with cut = -20 log10(a):
+
+        ceiling = level * (1 + (10^(overshoot_db/20) - 1) * exp(-t / settle))
+        cut     = max(cut * exp(-1 / release), 20 log10(|z| / ceiling), 0)
+
+      * Attack is instant: no sample passes above the ceiling. That is an
+        idealisation. What a real loop lets through before it acts is modelled
+        by the ceiling, not by an attack time constant.
+      * Release is exponential in dB and runs through silence as well, so a gap
+        of a few release times re-arms the loop and the next burst is levelled
+        to its own peak. The one measured figure is 750 ms (IC-756Pro3,
+        AB4OJ); published ranges run from 100 ms to several seconds.
+      * The ceiling is the measured onset overshoot. t counts from a burst's
+        first sample above `act_thresh` after at least `rearm_s` of silence
+        (default 85 ms, four 1024-sample blocks at 48 kHz, as AlcOvershoot's
+        block count). It starts `overshoot_db` above the threshold and decays
+        onto it with time constant `settle_ms`: the same envelope as
+        AlcOvershoot, as a ceiling instead of a boost. So the overshoot can
+        never exceed the cut being applied (a burst 2 dB into the loop cannot
+        overshoot by 7), there is none without ALC action, and none while the
+        cut from the previous burst is still held.
+
+    Not modelled: the loop's AM/PM (the same gap as the PA's), and any gain
+    change faster than the envelope. The gain is exact for any block size: the
+    recursion is a running maximum, computed per block with no approximation.
+
+    Cumulative statistics, over samples above `act_thresh`: `cut_db_mean`,
+    `cut_db_max`."""
+
+    def __init__(self, fs, level, release_ms=750.0, overshoot_db=0.0, settle_ms=10.0,
+                 rearm_s=None, act_thresh=200.0):
+        self.fs = fs
+        self.level = float(level)
+        if self.level <= 0.0:
+            raise ValueError("AlcLoop needs level > 0")
+        self.release_ms = max(1.0, float(release_ms))
+        self.rel = self.release_ms * 1e-3 * fs             # samples
+        self.overshoot_db = float(overshoot_db)
+        self.settle_ms = float(settle_ms)
+        self.amp = 10.0 ** (self.overshoot_db / 20.0) - 1.0
+        self.tau = max(1.0, self.settle_ms * 1e-3 * fs)    # samples
+        self.rearm_s = rearm_s
+        self.rearm = (float(rearm_s) if rearm_s else 4 * 1024 / 48000.0) * fs
+        self.thresh = float(act_thresh)
+        self.cut = 0.0                  # dB, at the last sample seen
+        self.idle = self.rearm          # samples since the last active one: start armed
+        self.burst_t = None             # samples since the last onset; None before any
+        self.cut_db_max = 0.0
+        self._cut_sum = 0.0
+        self._cut_n = 0
+
+    @property
+    def cut_db_mean(self):
+        return self._cut_sum / self._cut_n if self._cut_n else 0.0
+
+    def describe(self):
+        d = f"level@{self.level:.0f},rel={self.release_ms:g}ms"
+        if self.amp:
+            d += (f",onset=+{self.overshoot_db:g}dB/{self.settle_ms:g}ms"
+                  + (f"/rearm{self.rearm_s:g}s" if self.rearm_s else ""))
+        return d
+
+    def _ceiling(self, mag):
+        """level * the onset factor for each sample; advances the onset clock."""
+        n = len(mag)
+        active = mag > self.thresh
+        idx = np.flatnonzero(active)
+        t = None
+        if self.amp:
+            if self.burst_t is not None:
+                t = self.burst_t + np.arange(n, dtype=np.float64)
+            if idx.size:
+                prev = np.concatenate(([-1.0 - self.idle], idx[:-1]))
+                for k in idx[(idx - prev - 1) >= self.rearm]:      # onsets: 0 or 1, usually
+                    if t is None:
+                        t = np.full(n, np.inf)
+                    t[k:] = np.arange(n - k, dtype=np.float64)
+            if t is not None:
+                self.burst_t = t[-1] + 1.0
+        self.idle = (n - 1 - idx[-1]) if idx.size else self.idle + n
+        if t is None:
+            return self.level, active
+        return self.level * (1.0 + self.amp * np.exp(-t / self.tau)), active
+
+    def gain(self, mag):
+        n = len(mag)
+        if n == 0:
+            return np.ones(0)
+        ceiling, active = self._ceiling(mag)
+        with np.errstate(divide="ignore"):
+            need = np.maximum(20.0 * np.log10(np.maximum(mag, 1e-300) / ceiling), 0.0)
+        if self.cut == 0.0 and not need.any():
+            cut = need                                   # idle: zeros, so a == 1.0 exactly
+        else:
+            # cut[n] = max(rho * cut[n-1], need[n]) is a running maximum once each
+            # term is divided by rho^n. Done in chunks so rho^-n stays in range.
+            cut = np.empty(n)
+            step = max(1, int(30.0 * self.rel))
+            prev = self.cut
+            for k0 in range(0, n, step):
+                seg = need[k0:k0 + step]
+                grow = np.exp(np.arange(1, len(seg) + 1) / self.rel)   # rho^-j
+                m = np.maximum.accumulate(np.concatenate(([prev], seg * grow)))[1:]
+                cut[k0:k0 + len(seg)] = m / grow
+                prev = cut[k0 + len(seg) - 1]
+            self.cut = float(prev) if prev > 1e-12 else 0.0
+        if active.any():
+            ca = cut[active]
+            self._cut_sum += float(ca.sum())
+            self._cut_n += int(ca.size)
+            self.cut_db_max = max(self.cut_db_max, float(ca.max()))
+        return np.power(10.0, -cut / 20.0)
+
+
+# AlcLoop presets: name -> (onset overshoot dB, settle ms, re-arm s, release ms).
+# The onset figures are AlcOvershoot's measured presets (IC-7610-class: 0.8 dB
+# over 25 ms; IC-706MKII-class: 7 dB over 2 ms, re-arming after about 5 s). The
+# release is measured for one rig only: 750 ms, IC-756Pro3 (AB4OJ). `modern`
+# borrows it. `legacy` uses 1700 ms, which is NOT measured: it is the time
+# constant that lets 7 dB of cut decay within the 5 s that rig took to re-arm.
+# `ideal` is the levelling alone, with no onset overshoot.
+ALC_LOOP_PRESETS = {
+    "ideal": (0.0, 10.0, None, 750.0),
+    "modern": (0.8, 25.0, None, 750.0),
+    "legacy": (7.0, 2.0, 5.0, 1700.0),
+}
+
+
+def alc_loop_from_preset(fs, vsat, name, level_db=-1.0, release_ms=None):
+    """An AlcLoop from a preset name. `level_db` is the threshold in dB relative
+    to the PA ceiling `vsat` (-1: the default equal-PEP calibration target)."""
+    over, settle, rearm, rel = ALC_LOOP_PRESETS[name]
+    return AlcLoop(fs, vsat * 10.0 ** (level_db / 20.0),
+                   release_ms=rel if release_ms is None else release_ms,
+                   overshoot_db=over, settle_ms=settle, rearm_s=rearm)
+
+
 def _kaiser_hilbert(ntaps, beta=5.0):
     """Odd-length type-III FIR Hilbert transformer, Kaiser-windowed. Same ideal
     taps as watterson._hilbert_fir (which the fade and FreqShift keep, Hamming);
@@ -338,6 +485,14 @@ class EnvelopePA:
     z g is not an analytic signal (that is the fold), so there is nothing to
     hand on that a second stage could treat as one.
 
+    alc=AlcLoop(...) puts an ALC levelling loop ahead of the AM/AM curve: z is
+    multiplied by the loop's gain a (0 < a <= 1), the curve acts on |a z|, and the
+    compression term becomes d = z (1 - a g), so the loop's gain changes go
+    through the same wanted-sideband projection as the PA's. With the loop idle
+    a is exactly 1 and the output is bit-identical to the stage without it.
+    `blk_in_peak`, the percentiles and `nover` then describe the envelope AFTER
+    the loop (what the PA saw); `blk_alc_in_peak` is the envelope before it.
+
     Counters (cumulative): `nover` = samples whose input envelope exceeded VSAT.
     Per block: `blk_env_peak` = peak of the PA's output RF envelope |z| g, the
     PEP of that block. It is bounded by VSAT by construction; the peak of the
@@ -347,8 +502,13 @@ class EnvelopePA:
     """
 
     def __init__(self, fs, vsat, p=0.0, taps=None, sideband=True, taps2=None,
-                 band=None, analytic=False):
+                 band=None, analytic=False, alc=None):
         self.fs = fs
+        # Optional AlcLoop: a gain on the complex envelope, between the first
+        # Hilbert and the AM/AM curve, sensed on that same envelope. None (the
+        # default) leaves every line below as it was.
+        self.alc = alc
+        self.blk_alc_in_peak = 0.0     # per block: envelope peak BEFORE the loop
         self.vsat = float(vsat)
         if self.vsat <= 0.0:
             raise ValueError("EnvelopePA needs VSAT > 0")
@@ -417,6 +577,11 @@ class EnvelopePA:
         im = imag_full[base - self.gdelay1: base - self.gdelay1 + n]
         self.hist[:] = buf[-nh:]
         mag = np.hypot(re, im)
+        a = None
+        if self.alc is not None:
+            self.blk_alc_in_peak = float(mag.max()) if n else 0.0
+            a = self.alc.gain(mag)               # exactly 1.0 while the loop is idle
+            mag = mag * a                        # the envelope the PA sees
         over = mag > self.vsat
         self.nover += int(np.count_nonzero(over))
         if self.p > 0:
@@ -430,6 +595,8 @@ class EnvelopePA:
             idx = np.clip(np.rint((20.0 * np.log10(np.maximum(mag, 1e-9) / self.vsat)
                                    + 70.0) * 20.0), 0, 2000).astype(np.int64)
             self._hbins += np.bincount(idx, minlength=2001)
+        if a is not None:
+            g = a * g                            # the loop's cut and the PA's, on z
         if not self.sideband:
             return re * g
         c = 1.0 - g                              # compression: exactly 0 where linear

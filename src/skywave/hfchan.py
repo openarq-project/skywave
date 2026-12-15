@@ -53,6 +53,12 @@ real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
 
   --tx-ssbfilt LO,HI|off  the exciter's sideband filter [150,2900: the data passband]
   --tx-alc DB[,MS] | modern | legacy   burst-onset ALC overshoot (rig_effects.AlcOvershoot)
+  --tx-alc-loop NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]
+                          ALC levelling loop inside the PA stage (rig_effects.AlcLoop,
+                          channel_sim's SIM_ALC_LOOP): NAME ideal | modern | legacy;
+                          DRIVE_DB of extra drive into it [3]; threshold LEVEL_DB
+                          relative to the PA ceiling [-1]. Not with --tx-alc: each
+                          preset carries its own onset overshoot
   --pa-rapp P[,VSAT]      now Rapp on the ENVELOPE (rig_effects.EnvelopePA)
   --clip C                now the PA's hard envelope limit at C (give one or the other;
                           neither = a hard limit at full scale, 32767)
@@ -84,7 +90,8 @@ import sys
 import numpy as np
 
 from skywave import watterson
-from skywave.rig_effects import (AlcOvershoot, EnvelopePA, ImpulsiveNoise,
+from skywave.rig_effects import (ALC_LOOP_PRESETS, AlcOvershoot, EnvelopePA,
+                                 ImpulsiveNoise, alc_loop_from_preset,
                                  QrmGenerator, RxAgc, _hilbert_fir)
 
 try:
@@ -243,6 +250,9 @@ def build_parser():
     # an older flag ambiguous (--pa for --pa-rapp, --a for --agc still work).
     p.add_argument("--tx-alc", dest="alc", default=None, metavar="DB[,MS]|modern|legacy",
                    help="rig: burst-onset ALC overshoot ahead of the PA")
+    p.add_argument("--tx-alc-loop", dest="alc_loop", default=None,
+                   metavar="NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]",
+                   help="rig: ALC levelling loop (ideal, modern or legacy) in the PA stage")
     p.add_argument("--tx-sideband", dest="pa_sideband", default=None,
                    choices=("ssb", "fold"),
                    help="rig: PA audio output, wanted sideband only (ssb, default) "
@@ -316,8 +326,13 @@ def main(argv=None):
     def typed(flag, shortest):                 # argparse accepts unique abbreviations
         return any(len(k) >= len(shortest) and flag.startswith(k) for k in given)
     if a.tx_chain != "rig":
-        if "alc" in from_profile and not typed("--tx-alc", "--tx-a"):
+        # (--tx-alc is now also the start of --tx-alc-loop, so only the whole
+        # flag counts as typed; argparse itself rejects the shorter forms as
+        # ambiguous.)
+        if "alc" in from_profile and not typed("--tx-alc", "--tx-alc"):
             a.alc = None
+        if "alc_loop" in from_profile and not typed("--tx-alc-loop", "--tx-alc-"):
+            a.alc_loop = None
         if "tx_ssbfilt" in from_profile and not typed("--tx-ssbfilt", "--tx-ss"):
             a.tx_ssbfilt = None
     Fs = a.Fs
@@ -342,6 +357,7 @@ def main(argv=None):
     rig = a.tx_chain == "rig"
     if not rig:
         for flag, val in (("--tx-ssbfilt", a.tx_ssbfilt), ("--tx-alc", a.alc),
+                          ("--tx-alc-loop", a.alc_loop),
                           ("--tx-sideband", a.pa_sideband)):
             if val is not None:
                 sys.exit(f"hfchan: {flag} is part of the rig transmit chain — "
@@ -408,6 +424,8 @@ def main(argv=None):
                 w = tx_ssb.process(w)
             if alc_stage is not None:
                 w = alc_stage.process(w)
+            if env_pa.alc is not None:
+                w = w * env_pa.alc_drive              # the drive into the ALC loop
             w = env_pa.process(w)
             nclipped = env_pa.nover
         elif pa_p is not None:                         # Rapp soft-PA (channel_sim formula)
@@ -476,7 +494,10 @@ def main(argv=None):
         if rig:                                        # an extra line; ch's four are unchanged
             band = (f"{tx_ssb.band[0]:g}-{tx_ssb.band[1]:g}" if tx_ssb is not None
                     else "off")
-            alc = a.alc if alc_stage is not None else "off"
+            alc = (a.alc if alc_stage is not None
+                   else f"loop:{env_pa.alc_name}({env_pa.alc.describe()}),"
+                        f"drive=+{env_pa.alc_drive_db:g}dB" if env_pa.alc is not None
+                   else "off")
             print(f"hfchan: tx_chain: rig  tx_ssbfilt: {band}  alc: {alc}  "
                   f"pa: {env_pa.describe()}", file=sys.stderr)
     return 0
@@ -520,9 +541,36 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
         sys.exit(f"hfchan: under --tx-chain rig the PA ceiling (--clip, or the VSAT "
                  f"of --pa-rapp) must be in (0, 32767] (got {vsat:g}): the output "
                  "is int16 and full scale is the PEP reference")
-    return tx_ssb, alc_stage, EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold",
-                                         band=tx_ssb.band if tx_ssb is not None else None,
-                                         analytic=analytic)
+    loop = None
+    if a.alc_loop is not None:
+        want = "--tx-alc-loop wants NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]"
+        if alc_stage is not None:
+            sys.exit("hfchan: --tx-alc-loop carries its own burst-onset overshoot (the "
+                     "preset's); give it OR --tx-alc, not both")
+        parts = [v.strip() for v in str(a.alc_loop).strip().lower().split(",")]
+        name = parts[0]
+        if name not in ALC_LOOP_PRESETS or len(parts) > 4:
+            sys.exit(f"hfchan: {want}, NAME one of {', '.join(ALC_LOOP_PRESETS)} "
+                     f"(got '{a.alc_loop}')")
+        try:
+            nums = [float(v) for v in parts[1:]]
+        except ValueError:
+            sys.exit(f"hfchan: {want} (got '{a.alc_loop}')")
+        drive_db = nums[0] if len(nums) > 0 else 3.0
+        level_db = nums[1] if len(nums) > 1 else -1.0
+        release_ms = nums[2] if len(nums) > 2 else None
+        if drive_db < 0.0 or level_db > 0.0 or (release_ms is not None and release_ms < 1.0):
+            sys.exit(f"hfchan: --tx-alc-loop needs DRIVE_DB >= 0 (an ALC only cuts), "
+                     f"LEVEL_DB <= 0 (at or under the PA ceiling) and RELEASE_MS >= 1 "
+                     f"(got '{a.alc_loop}')")
+        loop = alc_loop_from_preset(Fs, vsat, name, level_db, release_ms)
+    pa = EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold",
+                    band=tx_ssb.band if tx_ssb is not None else None,
+                    analytic=analytic, alc=loop)
+    if loop is not None:
+        pa.alc_name, pa.alc_drive_db = name, drive_db
+        pa.alc_drive = 10.0 ** (drive_db / 20.0)
+    return tx_ssb, alc_stage, pa
 
 
 class _Envelope:

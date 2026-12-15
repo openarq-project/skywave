@@ -84,7 +84,14 @@ external-effect stance). Post-silence gain pumping into a short preamble
 is a standards-documented mechanism, not a modeling artifact: 110B
 reserves preamble blocks for exactly this settling.
 
-**Transmitter ALC.** `SIM_ALC_PRESET` selects `modern` (0.8 dB overshoot,
+**Transmitter ALC, as a loop.** Under `SIM_TX_CHAIN=rig`, `SIM_ALC_LOOP`
+(`ideal`, `modern`, `legacy`) runs the ALC as a levelling loop inside the PA
+stage: instant attack, exponential release (750 ms from the IC-756Pro3 row
+above; 1700 ms for `legacy`, derived from the IC-706MKII's 5 s re-arm and
+not measured), and the onset rows above as a decaying ceiling. See the
+channel-model doc, Section 6.2, for the law and its limits.
+
+**Transmitter ALC, onset only.** `SIM_ALC_PRESET` selects `modern` (0.8 dB overshoot,
 25 ms settle) or `legacy` (7 dB overshoot, 2 ms settle, with a ~5 s
 re-arm-after-silence). The raw knobs `SIM_ALC_OVERSHOOT_DB` and
 `SIM_ALC_SETTLE_MS` are also available for a custom envelope. The model is

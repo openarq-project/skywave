@@ -302,6 +302,11 @@ def test_rig_alc_overshoots_the_burst_head(tmp_path):
     (("--tx-chain", "rig", "--clip", "40000"), "(0, 32767]"),
     (("--tx-chain", "rig", "--pa-rapp", "2,40000"), "(0, 32767]"),
     (("--tx-chain", "rig", "--pa-rapp", "2,0"), "(0, 32767]"),
+    (("--tx-alc-loop", "modern"), "--tx-chain rig"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern", "--tx-alc", "3"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "vintage"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,-1"), "--tx-alc-loop"),
+    (("--tx-chain", "rig", "--tx-alc-loop", "modern,3,2"), "--tx-alc-loop"),
 ])
 def test_rig_flag_conflicts_exit(tmp_path, args, needle):
     inp = tmp_path / "in.raw"
@@ -404,7 +409,13 @@ def test_profile_rig_bpf_is_the_tx_filter_under_rig_and_agc_off_is_off(tmp_path)
     ({"SIM_PA_SIDEBAND": "fold", "SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223",
       "SIM_FADE_DUR_S": "30"},
      ("--tx-sideband", "fold", "--fade", "poor", "--seed", "1234", "--dur", "30")),
-], ids=["rapp", "alc", "fold", "fade", "foff", "band300+fade", "fold+fade"])
+    # the ALC levelling loop, inside the PA stage in both
+    ({"SIM_ALC_LOOP": "modern"}, ("--tx-alc-loop", "modern")),
+    ({"SIM_ALC_LOOP": "legacy", "SIM_ALC_LOOP_DRIVE_DB": "6", "SIM_ALC_LOOP_LEVEL_DB": "-3",
+      "SIM_WATTERSON": "poor", "SIM_FADE_SEED": "1223", "SIM_FADE_DUR_S": "30"},
+     ("--tx-alc-loop", "legacy,6,-3", "--fade", "poor", "--seed", "1234", "--dur", "30")),
+], ids=["rapp", "alc", "fold", "fade", "foff", "band300+fade", "fold+fade",
+        "alc-loop", "alc-loop+fade"])
 def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     """Same input, same knobs: hfchan --tx-chain rig and channel_sim SIM_TX_CHAIN=rig
     transmit the same samples (8 kHz mono, Rapp p=2 into compression, data filter).

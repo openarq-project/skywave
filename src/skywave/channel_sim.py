@@ -311,8 +311,16 @@ def make_envelope_pa(band=None, analytic=False):
     PA's Hilbert transformers, and so its delay. The Links and the startup banner
     all come through here, so they describe the same PA."""
     from skywave import rig_effects
+    alc = (rig_effects.alc_loop_from_preset(FS, PA_VSAT, ALC_LOOP, ALC_LOOP_LEVEL_DB,
+                                            ALC_LOOP_RELEASE_MS)
+           if ALC_LOOP != "off" else None)
     return rig_effects.EnvelopePA(FS, PA_VSAT, PA_P, sideband=PA_SIDEBAND != "fold",
-                                  band=band, analytic=analytic)
+                                  band=band, analytic=analytic, alc=alc)
+
+
+def alc_loop_desc(pa):
+    """How the banner and the statistics name the loop a PA carries."""
+    return f"{ALC_LOOP}({pa.alc.describe()})"
 # RX pad: fixed gain applied to signal+noise
 # TOGETHER immediately before the int16 cast. Models the real practice of
 # setting RX audio output with headroom below ADC full scale; SNR-invariant by
@@ -520,6 +528,25 @@ if ALC_PRESET != "off":
     ALC_DB, ALC_SETTLE_MS, _alc_rearm_s = ALC_PRESETS[ALC_PRESET]
 else:
     _alc_rearm_s = None
+# SIM_ALC_LOOP: the ALC as a levelling loop on the RF envelope (rig_effects.AlcLoop),
+# SIM_TX_CHAIN=rig only. off | ideal | modern | legacy. It holds every
+# transmission's envelope peak at SIM_ALC_LOOP_LEVEL_DB (dB re SIM_PA_VSAT; the
+# default -1 is the calibration target), given SIM_ALC_LOOP_DRIVE_DB of audio drive
+# on top of the calibrated gain to work with. It replaces the burst-onset stage
+# above (each preset carries that stage's onset figures), so the two are refused
+# together. SIM_ALC_LOOP_RELEASE_MS overrides the preset's release time.
+ALC_LOOP = (os.environ.get("SIM_ALC_LOOP", "off").strip().lower() or "off")
+ALC_LOOP_NAMES = ("ideal", "modern", "legacy")       # rig_effects.ALC_LOOP_PRESETS
+if ALC_LOOP != "off" and ALC_LOOP not in ALC_LOOP_NAMES:
+    raise SystemExit(f"channel_sim: unknown SIM_ALC_LOOP='{ALC_LOOP}' "
+                     f"(use off, {', '.join(ALC_LOOP_NAMES)})")
+_ALC_LOOP_SET = [k for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
+                             "SIM_ALC_LOOP_RELEASE_MS")
+                 if os.environ.get(k, "").strip()]
+ALC_LOOP_DRIVE_DB = float(os.environ.get("SIM_ALC_LOOP_DRIVE_DB", "3").strip() or "3")
+ALC_LOOP_LEVEL_DB = float(os.environ.get("SIM_ALC_LOOP_LEVEL_DB", "-1").strip() or "-1")
+_alc_loop_rel = os.environ.get("SIM_ALC_LOOP_RELEASE_MS", "").strip()
+ALC_LOOP_RELEASE_MS = float(_alc_loop_rel) if _alc_loop_rel else None
 # Literature AGC presets: SIM_RX_AGC=1 keeps the legacy
 # 2/100 ms follower; =data -> 10/25 ms (MIL-STD-188-141C data service);
 # =voice -> 30/1000 ms (141C non-data — the mode MIL-STD-188-110B App C
@@ -1035,6 +1062,10 @@ class Link:
         self._txz = None              # the PA's complex block, tx_shape -> deliver_block
         self.pa = (make_envelope_pa(getattr(rig_tx, "band", None), self._carry)
                    if TX_CHAIN == "rig" else None)
+        # The operator's extra audio drive into the ALC loop, on top of the
+        # calibrated gain. 1.0 without a loop, so nothing moves.
+        self._alc_drive = (10.0 ** (ALC_LOOP_DRIVE_DB / 20.0)
+                           if self.pa is not None and self.pa.alc is not None else 1.0)
         self.txdump_clipped = 0       # rig: dump samples clipped to int16 (see _tx_shape_rig)
         self.pa_in_peak = 0.0         # rig: RF envelope peak at the PA INPUT (the drive)
         self.pa_in_robust_peak = 0.0  # ... excluding the cold-start blocks, like robust_peak
@@ -1184,6 +1215,8 @@ class Link:
                 w[c::NCH] = m
         if self.fx is not None and self.fx.alc is not None:
             self.fx.alc.process(w)                    # burst-onset overshoot, into the PA
+        if self._alc_drive != 1.0:
+            w *= self._alc_drive                      # drive into the ALC loop (in the PA stage)
         # the drive percentiles skip the cold-start blocks, as robust_peak does
         self.pa.hist_on = self._accum_blocks >= STATS_SKIP_BLOCKS
         m = self.pa.process(w[0::NCH])                # AM/AM on the RF envelope
@@ -1641,12 +1674,24 @@ class Link:
             # The same drive as a percentile of the active envelope (0.05 dB
             # bins): the level it stays under 99.9 % / 99.99 % of the time. The
             # peak above is ONE sample, so it depends on the data sent (0.7 dB
-            # std across different noise-like signals, against 0.13 and 0.08 dB
-            # for these; an identical run repeats all three exactly) and a
+            # std across different Gaussian-noise signals, against 0.13 and 0.08
+            # dB for these; less for a modem that limits its own peak; an
+            # identical run repeats all three exactly) and a
             # hard-keyed burst's sub-millisecond edge spike sets it. The rig
             # calibration prints the gain each would give and writes the peak's.
             stats["pa_in_p999"] = round(self.pa.in_percentile(0.999, ACT_THRESH), 1)
             stats["pa_in_p9999"] = round(self.pa.in_percentile(0.9999, ACT_THRESH), 1)
+            if self.pa.alc is not None:
+                # The ALC loop (keys present only when it runs). With it the
+                # pa_in_* figures above are the envelope AFTER the loop: they sit
+                # on the threshold and no longer scale with the gain, which is
+                # why a calibration refuses statistics that carry `alc_loop`.
+                # The cut is over keyed samples: 0 means the loop never acted.
+                stats["alc_loop"] = alc_loop_desc(self.pa)
+                stats["alc_level_db"] = ALC_LOOP_LEVEL_DB
+                stats["alc_drive_db"] = ALC_LOOP_DRIVE_DB
+                stats["alc_cut_db_mean"] = round(self.pa.alc.cut_db_mean, 3)
+                stats["alc_cut_db_max"] = round(self.pa.alc.cut_db_max, 3)
             if self.txdump is not None:
                 stats["txdump_clipped"] = int(self.txdump_clipped)
         if self.sigma_onset_blocks is not None:
@@ -2030,6 +2075,32 @@ def build_channel_effects():
               "radio filters (App E E.4.3) — unset one of them",
               file=sys.stderr, flush=True)
         return 2
+    if (ALC_LOOP != "off" or _ALC_LOOP_SET) and TX_CHAIN != "rig":
+        print("channel_sim: SIM_ALC_LOOP is the ALC loop of the rig transmit chain, "
+              "inside its envelope PA stage — set SIM_TX_CHAIN=rig, or unset "
+              "SIM_ALC_LOOP" + (f" and {', '.join(_ALC_LOOP_SET)}" if _ALC_LOOP_SET else ""),
+              file=sys.stderr, flush=True)
+        return 2
+    if ALC_LOOP == "off" and _ALC_LOOP_SET:
+        print(f"channel_sim: {', '.join(_ALC_LOOP_SET)} only apply with SIM_ALC_LOOP "
+              "set to ideal, modern or legacy — set it, or unset them",
+              file=sys.stderr, flush=True)
+        return 2
+    if ALC_LOOP != "off" and ALC_DB:
+        print("channel_sim: SIM_ALC_LOOP carries its own burst-onset overshoot (the "
+              "preset's); SIM_ALC_PRESET / SIM_ALC_OVERSHOOT_DB is the separate "
+              "onset-only stage — unset one of them", file=sys.stderr, flush=True)
+        return 2
+    if ALC_LOOP != "off" and not (ALC_LOOP_LEVEL_DB <= 0.0 and ALC_LOOP_DRIVE_DB >= 0.0
+                                  and (ALC_LOOP_RELEASE_MS is None
+                                       or ALC_LOOP_RELEASE_MS >= 1.0)):
+        print("channel_sim: SIM_ALC_LOOP needs SIM_ALC_LOOP_LEVEL_DB <= 0 (the "
+              "threshold is at or under the PA ceiling), SIM_ALC_LOOP_DRIVE_DB >= 0 "
+              "(an ALC only cuts) and SIM_ALC_LOOP_RELEASE_MS >= 1 (got "
+              f"{ALC_LOOP_LEVEL_DB:g}, {ALC_LOOP_DRIVE_DB:g}, "
+              f"{'preset' if ALC_LOOP_RELEASE_MS is None else format(ALC_LOOP_RELEASE_MS, 'g')})",
+              file=sys.stderr, flush=True)
+        return 2
     if TX_CHAIN == "rig" and not 0.0 < PA_VSAT <= 32767.0:
         # Full scale is the PEP reference everything downstream is budgeted
         # against (RX pad, QRM rail room); a PA ceiling above it would let the
@@ -2267,8 +2338,11 @@ def build_channel_effects():
         # Chain provenance in the banner (unset = the legacy banner, unchanged).
         _pa = make_envelope_pa(rig_band)          # for its description; Links build their own
         _order = ">".join((["bpf"] if rig_band is not None else [])
-                          + (["alc"] if ALC_DB else []) + ["pa"])
+                          + (["alc"] if ALC_DB else [])
+                          + (["alc-loop"] if _pa.alc is not None else []) + ["pa"])
         rig_desc += f" tx_chain=rig({_order}) pa={_pa.describe()}"
+        if _pa.alc is not None:
+            rig_desc += f" alc-loop={alc_loop_desc(_pa)},drive=+{ALC_LOOP_DRIVE_DB:g}dB"
         # The PA's analytic signal is accurate from 150 Hz up. Below that it turns
         # back into a sample clipper (an over-driven 60 Hz tone shows a third
         # harmonic at -22 dB; DC under a tone reads as extra envelope). The TX

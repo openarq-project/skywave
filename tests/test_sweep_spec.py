@@ -913,14 +913,14 @@ def test_uncalibrated_warning_is_printed_once(tmp_path, monkeypatch, capsys):
 
 
 def test_drive_columns_from_stats():
-    blank = {"pa_in_dbfs": "", "pa_drive_db": "", "clip_frac": ""}
+    blank = {"pa_in_dbfs": "", "pa_drive_db": "", "clip_frac": "", "alc_cut_db": ""}
     assert sweep_runner.drive_cols({}) == blank
     assert sweep_runner.drive_cols({"clip_frac": 0.0123456, "robust_peak": 30000}) == \
         dict(blank, clip_frac=0.0123)
     d = sweep_runner.drive_cols({"tx_chain": "rig", "pa_in_robust_peak": 36768,
                                  "robust_peak": 32767, "clip_frac": 0.2})
     # 1 dB over: visible per row. Stats without pa_vsat mean the default ceiling.
-    assert d == {"pa_in_dbfs": 1.0, "pa_drive_db": 1.0, "clip_frac": 0.2}
+    assert d == {"pa_in_dbfs": 1.0, "pa_drive_db": 1.0, "clip_frac": 0.2, "alc_cut_db": ""}
 
 
 def test_drive_column_is_relative_to_the_pa_ceiling():

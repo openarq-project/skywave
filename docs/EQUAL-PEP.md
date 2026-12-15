@@ -149,10 +149,11 @@ only statistic that guarantees no measured mode exceeds the target. That sample 
 one sample, with two consequences:
 
 - A hard-keyed burst's edge spike can set it (channel-model doc, Section 6.3).
-- It depends on the data sent. Across twenty different 10 s noise-like signals
+- It depends on the data sent. Across twenty different 10 s Gaussian-noise signals
   (300-2700 Hz, synthetic, measured 2026-12-15) the largest sample had a standard
   deviation of 0.7 dB, against 0.13 dB for the 99.99th percentile and 0.08 dB for
-  the 99.9th. A calibration with a different payload can therefore land a few
+  the 99.9th. Gaussian peaks are unbounded, so a modem that limits its own peak
+  will move less; a calibration with a different payload can still land a few
   tenths of a dB away. Repeating the same calibration does not show this: with a
   deterministic modem on the virtual clock, four repeats on bench4 gave the
   identical gain under each chain.
@@ -160,6 +161,32 @@ one sample, with two consequences:
 Whether to calibrate on a percentile instead is undecided, and waits on more than
 one modem having run under `rig`. The table is printed every time so that the
 difference is on record for each modem.
+
+### With the ALC loop (`SIM_ALC_LOOP`)
+
+A fixed gain set on the hottest mode leaves the cooler modes under the target
+(armstrong's clean-channel modes ran at -2.44 dB against a -1 dB target on bench4).
+That is the station that drives its rig with no ALC action. The `rig` chain can also
+model the station that drives into the ALC, with a levelling loop that holds every
+transmission's envelope peak at the set power (channel-model doc, Section 6.2):
+
+    {"sigma": 2000, "env": {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "modern"}}
+
+- **The calibration does not change, and one gain file serves both.** The
+  calibration always runs with the loop off (it turns `SIM_ALC_LOOP` off for its
+  own runs, and fails if the statistics say a loop ran anyway). The loop's drive is
+  its own knob, `SIM_ALC_LOOP_DRIVE_DB` (default 3), applied on top of the
+  calibrated gain, and its threshold defaults to the calibration target. A cell
+  with the loop and a cell without it therefore use the same `TXGAIN`.
+- **Reading the rows.** With the loop on, `pa_drive_db` reads the loop's threshold
+  (-1.00, or a little over it where a preset's onset overshoot got through),
+  whatever the gain. `alc_cut_db` is the mean gain the loop took off while keyed:
+  0.00 means the drive never reached the threshold and the loop did nothing.
+- **It is not equal average power.** The loop holds the peak. On a waveform with
+  rare high peaks it rides them, and the average power rises with the drive depth
+  (about +2 dB at 3 dB of drive on Gaussian noise; channel-model doc, Section 6.2).
+  Compare modems under the loop at one stated drive depth, and do not mix loop-on
+  and loop-off rows in one comparison.
 
 ## Scope: which modes it measures
 

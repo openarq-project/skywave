@@ -48,6 +48,7 @@ class ChannelConfig:
     tx_chain: str = "legacy"        # SIM_TX_CHAIN   legacy | rig (filter -> ALC -> envelope PA)
     alc_db: float = 0.0             # SIM_ALC_OVERSHOOT_DB
     alc_preset: str = "off"         # SIM_ALC_PRESET
+    alc_loop: str = "off"           # SIM_ALC_LOOP   off|ideal|modern|legacy (rig chain only)
     # ---- RX chain ----
     rx_pad_db: float = -12.0        # SIM_RX_PAD_DB
     rx_agc_mode: str = "0"          # SIM_RX_AGC     0=off | 1 | data | voice
@@ -102,6 +103,7 @@ class ChannelConfig:
         "block": "SIM_BLOCK", "pa_p": "SIM_PA_P", "pa_vsat": "SIM_PA_VSAT",
         "tx_chain": "SIM_TX_CHAIN",
         "alc_db": "SIM_ALC_OVERSHOOT_DB", "alc_preset": "SIM_ALC_PRESET",
+        "alc_loop": "SIM_ALC_LOOP",
         "rx_pad_db": "SIM_RX_PAD_DB", "rx_agc_mode": "SIM_RX_AGC",
         "rig_bpf": "SIM_RIG_BPF", "rig_order": "SIM_RIG_ORDER",
         "watterson": "SIM_WATTERSON", "fade_doppler_hz": "SIM_FADE_DOPPLER_HZ",
@@ -144,6 +146,7 @@ class ChannelConfig:
             pa_p=f("SIM_PA_P", 0), pa_vsat=f("SIM_PA_VSAT", 32767),
             tx_chain=lo("SIM_TX_CHAIN", "legacy", "legacy"),
             alc_db=f("SIM_ALC_OVERSHOOT_DB", 0), alc_preset=lo("SIM_ALC_PRESET", "off", "off"),
+            alc_loop=lo("SIM_ALC_LOOP", "off", "off"),
             rx_pad_db=f("SIM_RX_PAD_DB", -12), rx_agc_mode=lo("SIM_RX_AGC", "0", "0"),
             rig_bpf=lo("SIM_RIG_BPF", "data", "off"), rig_order=i("SIM_RIG_ORDER", 6),
             watterson=lo("SIM_WATTERSON", "off", "off"),

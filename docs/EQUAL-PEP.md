@@ -156,13 +156,18 @@ one sample, with two consequences:
   will move less; a calibration with a different payload can still land a few
   tenths of a dB away.
 - It does not repeat exactly with a real modem either. On bench4 the clean rung's
-  peak has been the same in every measurement so far (seven, over two runs on
-  2026-12-15), although the sessions are not sample-identical (the active RMS
-  differs in the fourth digit). The noisy rung, which sets the ladder's gain, was
-  measured twice that day with the same build, modem and settings: the largest
+  peak has been the same in every measurement so far (nine, over two runs on
+  2026-12-15), although the sessions are not sample-identical: the active RMS
+  differs in the fourth digit, and each percentile moved by one 0.05 dB
+  histogram bin between repeats. The noisy rung, which sets the ladder's gain,
+  was measured twice that day with the same modem and settings: the largest
   sample moved 0.17 dB (22173 to 21741, so the gain written moved from 1.3171 to
-  1.3433), the 99.99th percentile 0.05 dB, the 99.9th not at all. Two
-  measurements, so a first figure. The table above is the first run's.
+  1.3433), the 99.99th percentile by one bin (0.05 dB), the 99.9th by none. Two
+  measurements, so a first figure. The two runs used different skywave builds
+  (`0e4d2cb` and `94e363f`); the simulator's output for this configuration is
+  bit-identical between them on synthetic input, but the cause of the
+  difference between the sessions is not identified, so the build is not ruled
+  out by a bench measurement. The table above is the first run's.
 
 Whether to calibrate on a percentile instead is undecided, and waits on more than
 one modem having run under `rig`. The table is printed every time so that the
@@ -203,21 +208,21 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
 - **Was every station levelled?** `alc_min_drive_db` answers for both directions.
   For each station that keyed it takes the deepest cut the loop made, or, if the
   loop never cut, that station's peak against the threshold; the column is the
-  smaller of the two. Positive means every station's peaks were levelled, by at
-  least that much. Zero or negative means a station stayed that far under the
-  threshold and ran at fixed gain, so the two directions were not levelled alike
-  and the cell's drive depth is too small for that station's waveform. The runner
-  prints a WARNING naming the station's statistics file (`<log>.npstats.11` /
-  `.22`) when that happens, and `hfchan` prints the same finding with its
-  statistics. The figure comes from single largest samples, so read a value
-  within a few tenths of 0 as marginal. With `legacy`, a positive value beside
-  a zero cut means the only excursions fell inside the onset allowance.
-- **It is not equal average power.** The loop holds the peak. On a waveform with
-  rare high peaks it rides them, and the average power rises with the drive depth
-  (about +1.8 dB at 3 dB of drive on synthetic Gaussian noise; channel-model doc,
-  Section 6.2).
-  Compare modems under the loop at one stated drive depth, and do not mix loop-on
-  and loop-off rows in one comparison.
+  smaller of the two. Positive means the loop cut every station, the least of
+  them by that much at its deepest. Zero or negative means the loop never cut
+  one station: it ran at fixed gain, its peak that far under the threshold, so
+  the two directions were not levelled alike and the cell's drive depth is too
+  small for that station's waveform. `modern` and `legacy` let the first
+  milliseconds of a transmission through above the threshold (0.8 and 7 dB); a
+  station that went over only inside that allowance was not cut either, and
+  reads 0.00. The runner prints a WARNING naming the station's statistics file
+  (`<log>.npstats.11` / `.22`) in both cases, and `hfchan` prints the same
+  finding with its statistics. A small positive value can be a single peak, so
+  read anything within a few tenths of 0 as marginal.
+- **A cell reads only its own statistics.** The runner removes the cell's
+  statistics files before each attempt. A cell whose simulator wrote none has
+  blank signal columns; before 2026-12-15 it showed whatever an earlier run had
+  left at the same path.
 
 **Measured with a real modem** (armstrong, bench4, 2026-12-15; five 4096-byte
 sessions per cell on a clean channel, in noise and on the `poor` fade; the harvest
@@ -236,8 +241,8 @@ PA, short sessions: a first reading, not a characterisation.
   the threshold. From the fixed-gain peaks, this modem needs at least 1.7 dB.
   The rows of that run could not show it, because they carry the sender's
   figures only; `alc_min_drive_db` was added for that. Computed from the run's
-  statistics files it reads -0.17 in those 14 sessions, +1.33 at 3 dB and +4.33
-  at 6 dB.
+  statistics files it reads -0.17 in those 14 sessions, about +1.3 at 3 dB
+  (`ideal` and `modern`), +4.33 at 6 dB and +5.3 for `legacy` at 7 dB.
 - **Drive depth is average power.** Against the loop-off rows at the same
   `TXGAIN` (clean / noise / fade): +1.45 / +0.94 / +1.45 dB at 1.5 dB of drive,
   +2.21 / +1.21 / +2.23 dB at 3 dB, +2.61 / +1.43 / +2.63 dB at 6 dB. The mean

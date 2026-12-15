@@ -364,10 +364,13 @@ envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
   (`SIM_ALC_PRESET`, `SIM_ALC_OVERSHOOT_DB`) and the loop are refused together.
 - `SIM_ALC_LOOP=off`, set explicitly, switches the loop off over a profile
   or an environment that sets it, and leaves the loop's other knobs inert
-  (they are not read, so even a value that is not a number is ignored).
-  Those knobs with no `SIM_ALC_LOOP` at all are refused as a mistake. A
+  (in the environment they are not read, so even a value that is not a
+  number is ignored). Those knobs with no `SIM_ALC_LOOP` at all are refused
+  as a mistake, by the simulator and by `ChannelConfig.from_env`. A
   profile's `alc_loop = false`, `"none"`, `"0"` or `""` is the same explicit
-  off. `hfchan --tx-alc-loop` over a `--profile` replaces only the fields it
+  off; a profile is a typed file, though, and a string where one of its
+  numbers belongs is an error whatever the loop says, as for every other
+  profile key. `hfchan --tx-alc-loop` over a `--profile` replaces only the fields it
   gives, as `SIM_ALC_LOOP` and its knobs do over a `SIM_PROFILE`.
 
 | `SIM_ALC_LOOP` | Onset overshoot | Re-arm | Release | Basis |
@@ -434,9 +437,8 @@ one to two dB. The last column is that wander plus the flattened peaks, as a
 fraction of the signal; most of it is slow enough for a receiver to track.
 A comparison between modems under the loop is therefore a comparison at one
 stated drive depth. Each row records the sending station's mean cut
-(`alc_cut_db`) and how far the least-driven station got over the threshold
-(`alc_min_drive_db`; zero or negative means that station was never levelled,
-and the runner warns). The statistics carry `alc_loop`, `alc_level_db`,
+(`alc_cut_db`) and the least any station was cut (`alc_min_drive_db`; zero
+or negative means the loop never cut one station, and the runner warns). The statistics carry `alc_loop`, `alc_level_db`,
 `alc_drive_db`, `alc_cut_db_mean` and `alc_cut_db_max` for each station.
 
 ### 6.3 PA nonlinearity

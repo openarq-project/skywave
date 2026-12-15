@@ -198,19 +198,24 @@ integer -- record the change in the changelog below.
         whatever `txgain` is, so this column, not that one, shows the drive.
     Append = no bump.
   results-schema/1 + alc_min_drive_db (2026-12-15): one trailing column --
-      * `alc_min_drive_db` -- with the ALC levelling loop on, how far the drive
-        got over the loop's level at the least-driven station, in dB. Read from
-        BOTH directions' statistics, unlike every other signal column: for each
-        station that keyed, the deepest cut the loop made (`alc_cut_db_max`) or,
-        if it never cut, that station's envelope peak against the loop's level;
-        the column is the smaller of the two. Positive = every station's peaks
-        were levelled, by at least this much. 0.00 or negative = a station
-        stayed that far under the level and ran at fixed gain: the cell's drive
-        depth (SIM_ALC_LOOP_DRIVE_DB) is too small for that station's waveform,
-        and the two directions were not levelled alike. (A positive value with
-        no cut can only come from a preset's onset allowance.) "" = no loop, or
-        no station with statistics keyed. The figure is from single largest
-        samples, so within a few tenths of 0 read it as marginal.
+      * `alc_min_drive_db` -- with the ALC levelling loop on, what the loop did
+        to the least-driven station. Read from BOTH directions' statistics,
+        unlike every other signal column. For each station that keyed: if the
+        loop cut it, the deepest cut (`alc_cut_db_max`, never shown below 0.01);
+        if the loop never cut it, its envelope peak against the loop's level,
+        held at 0.00 when the peak went over the level inside a preset's onset
+        allowance (`modern`, `legacy`). The column is the smaller of the two.
+        Positive = the loop cut every station, the least of them by this much
+        at its deepest. 0.00 or negative = the loop never cut one station, which
+        therefore ran at fixed gain, its peak this far under the level: the
+        cell's drive depth (SIM_ALC_LOOP_DRIVE_DB) is too small for that
+        station's waveform, and the two directions were not levelled alike.
+        "" = no loop, or no station with statistics keyed. A small positive
+        value can be a single peak, so read anything within a few tenths of 0
+        as marginal. (Up to 2026-12-15 a cell also read whatever statistics
+        files an earlier run had left at its path; run_cell now removes them
+        before each attempt, so a cell whose simulator wrote none has blank
+        signal columns.)
     Append = no bump.
 """
 import csv

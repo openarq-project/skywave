@@ -175,6 +175,22 @@ def test_an_empty_or_missing_loop_field_is_off_not_a_refusal():
     assert ChannelConfig.from_env(env).alc_loop_release_ms == "300"
 
 
+def test_from_env_refuses_loop_numbers_with_no_loop_as_the_simulator_does():
+    """The simulator refuses the loop's knobs with no SIM_ALC_LOOP (a forgotten
+    name). to_env() always writes SIM_ALC_LOOP, so a from_env that read this as
+    "off" would turn a refused environment into one that runs with no loop."""
+    from skywave.channel_config import ChannelConfig
+    for env in ({"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP_DRIVE_DB": "6"},
+                {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": " ", "SIM_ALC_LOOP_LEVEL_DB": "-2"},
+                {"SIM_ALC_LOOP_RELEASE_MS": "500"}):
+        with pytest.raises(ValueError, match="SIM_ALC_LOOP"):
+            ChannelConfig.from_env(env)
+        cs = load_sim(**env)
+        assert cs.build_channel_effects() == 2
+    assert ChannelConfig.from_env({"SIM_ALC_LOOP": "off",
+                                   "SIM_ALC_LOOP_DRIVE_DB": "6"}).alc_loop == "off"
+
+
 def test_from_env_reads_an_off_loops_numbers_as_the_simulator_does():
     """Under an explicit off the loop's numbers are inert, even ones that do not parse."""
     from skywave.channel_config import ChannelConfig

@@ -159,6 +159,16 @@ class ChannelConfig:
                     return float(d)
                 raise
 
+        # channel_sim refuses the loop's knobs with no SIM_ALC_LOOP at all (a
+        # forgotten name). to_env() always writes SIM_ALC_LOOP, so reading this
+        # as "off" would turn that refused environment into one that runs.
+        if not s("SIM_ALC_LOOP"):
+            orphan = [k for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
+                                  "SIM_ALC_LOOP_RELEASE_MS") if s(k)]
+            if orphan:
+                raise ValueError(f"{', '.join(orphan)} only apply with SIM_ALC_LOOP "
+                                 f"(ideal, modern, legacy; or off to leave them unused)")
+
         seed = i("SEED", 1234)
         sigma = f("SIGMA", 0.0)
         gain = f("TXGAIN", 1.0)

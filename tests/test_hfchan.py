@@ -359,6 +359,16 @@ def test_the_loop_reports_its_cut_and_says_when_it_did_nothing(tmp_path):
     plain = _run(inp, tmp_path / "p.raw", "--tx-chain", "rig", "--tx-ssbfilt", "off",
                  "--ssbfilt", 0)
     assert "alc loop" not in plain
+    # modern lets 0.8 dB through at an onset. A tone 0.4 dB under the level whose
+    # hard start pokes over it is never cut: fixed gain, and the stats say that too.
+    t = np.arange(int(FS * 2.0)) / FS
+    x = 29203.6 * 10 ** (-0.4 / 20) * np.sin(2 * np.pi * 1000.0 * t)
+    x[-400:] *= np.linspace(1.0, 0.0, 400)
+    x.astype("<i2").tofile(inp)
+    onset = _run(inp, tmp_path / "n.raw", "--tx-chain", "rig", "--tx-ssbfilt", "off",
+                 "--ssbfilt", 0, "--tx-alc-loop", "modern,0")
+    assert "alc loop cut: none" in onset and "onset allowance" in onset
+    assert "fixed gain" in onset and "never reached" not in onset
 
 
 def test_profile_loop_follows_the_simulators_rules(tmp_path):

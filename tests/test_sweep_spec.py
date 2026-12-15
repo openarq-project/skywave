@@ -840,14 +840,25 @@ def test_pinned_txgain_declaration_is_checked_both_ways(tmp_path, monkeypatch):
     sweep_runner.require_txgain_or_die("vara", {})
 
 
-def _scripted_cell(tmp_path, monkeypatch, cell, lines=("RESULT 512/512 B in 4.0s\n",)):
+def _scripted_cell(tmp_path, monkeypatch, cell, lines=("RESULT 512/512 B in 4.0s\n",),
+                   stats=None):
+    """`stats` ({".11": {...}, ".22": {...}}) is what the simulator of THIS run
+    writes: the fake process writes it at launch, to the NP_STATS it was given."""
     from test_progress_corpus import _FakePopen
+
+    class _Sim(_FakePopen):
+        script = list(lines)
+
+        def __init__(self, argv, **kw):
+            super().__init__(argv, **kw)
+            for sfx, d in (stats or {}).items():
+                with open(kw["env"]["NP_STATS"] + sfx, "w") as f:
+                    json.dump(d, f)
+
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
-    monkeypatch.setattr(sweep_runner.sp, "Popen",
-                        lambda argv, **kw: type("F", (_FakePopen,),
-                                                {"script": list(lines)})(argv, **kw))
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Sim)
     with open(tmp_path / "row.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         w.writeheader()
@@ -873,17 +884,36 @@ def test_run_cell_says_when_the_sim_ran_another_chain(tmp_path, monkeypatch, cap
     _clear_gain_env(monkeypatch)
     monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
     monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
-    stats = tmp_path / "spec_loopback_s0_off_p512_r0.npstats.11"
-    stats.write_text(json.dumps({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
-                                 "robust_peak": 20000, "tx_chain": "rig"}))
-    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    cell = {"sigma": 0, "payload": 512, "timeout": 60}
+    row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": {
+        "n": 1000, "duty": 1.0, "act_rms": 5000.0, "robust_peak": 20000,
+        "tx_chain": "rig"}})
     assert row["tx_chain"] == "rig"
     assert "mis-driven" in capsys.readouterr().out
-    stats.write_text(json.dumps({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
-                                 "robust_peak": 20000}))
-    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": {
+        "n": 1000, "duty": 1.0, "act_rms": 5000.0, "robust_peak": 20000}})
     assert row["tx_chain"] == "legacy"
     assert "mis-driven" not in capsys.readouterr().out
+
+
+def test_run_cell_never_reads_statistics_it_did_not_produce(tmp_path, monkeypatch, capsys):
+    """A statistics file left at the cell's path by an earlier run (the same cell
+    re-run, or under NP_STATS_DIR another cell at the same sigma and rep) is not
+    this cell's. A cell whose simulator wrote nothing has blank signal columns."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    old = {"n": 1000, "duty": 0.5, "act_rms": 5000.0, "robust_peak": 20000,
+           "tx_chain": "rig", "pa_vsat": 32767.0, "pa_in_robust_peak": 28641,
+           "alc_loop": "ideal(level@29204,rel=750ms)", "alc_level_db": -1.0,
+           "alc_drive_db": 1.5, "alc_cut_db_mean": 0.0, "alc_cut_db_max": 0.0}
+    for sfx in (".11", ".22"):
+        (tmp_path / ("spec_loopback_s0_off_p512_r0.npstats" + sfx)).write_text(
+            json.dumps(old))
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    assert row["tx_chain"] == "" and row["peak_dbfs"] == ""
+    assert row["alc_cut_db"] == "" and row["alc_min_drive_db"] == ""
+    assert "ALC loop" not in capsys.readouterr().out
 
 
 def test_run_cell_says_when_a_station_never_reached_the_alc_loop(tmp_path, monkeypatch,
@@ -897,25 +927,25 @@ def test_run_cell_says_when_a_station_never_reached_the_alc_loop(tmp_path, monke
     base = {"n": 1000, "act_rms": 5000.0, "robust_peak": 20000, "tx_chain": "rig",
             "pa_vsat": 32767.0, "alc_loop": "ideal(level@29204,rel=750ms)",
             "alc_level_db": -1.0, "alc_drive_db": 1.5}
-    pre = tmp_path / "spec_loopback_s0_off_p512_r0.npstats"
-    (tmp_path / (pre.name + ".11")).write_text(json.dumps(dict(
-        base, duty=0.5, pa_in_robust_peak=29203, alc_cut_db_mean=0.611,
-        alc_cut_db_max=1.479)))
-    other = tmp_path / (pre.name + ".22")
-    other.write_text(json.dumps(dict(
-        base, duty=0.08, pa_in_robust_peak=28641, alc_cut_db_mean=0.0,
-        alc_cut_db_max=0.0)))
+    sender = dict(base, duty=0.5, pa_in_robust_peak=29203, alc_cut_db_mean=0.611,
+                  alc_cut_db_max=1.479)
     cell = {"sigma": 0, "payload": 512, "timeout": 60, "env": {"SIM_TX_CHAIN": "rig"}}
-    row = _scripted_cell(tmp_path, monkeypatch, cell)
+    row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": sender, ".22": dict(
+        base, duty=0.08, pa_in_robust_peak=28641, alc_cut_db_mean=0.0,
+        alc_cut_db_max=0.0)})
     assert row["alc_cut_db"] == 0.61 and row["alc_min_drive_db"] == -0.17
     out = capsys.readouterr().out
-    assert "never reached the ALC loop" in out and ".22" in out
-    other.write_text(json.dumps(dict(
+    assert "was never cut by the ALC loop" in out and ".22" in out
+    row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": sender, ".22": dict(
         base, duty=0.08, pa_in_robust_peak=29204, alc_cut_db_mean=0.4,
-        alc_cut_db_max=1.33)))
-    row = _scripted_cell(tmp_path, monkeypatch, cell)
+        alc_cut_db_max=1.33)})
     assert row["alc_min_drive_db"] == 1.33
-    assert "never reached the ALC loop" not in capsys.readouterr().out
+    assert "ALC loop" not in capsys.readouterr().out
+    # statistics no simulator would write do not cost the row
+    row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": sender, ".22": dict(
+        base, duty=0.08, pa_in_robust_peak=28641, alc_level_db=None,
+        alc_cut_db_max="abc")})
+    assert row["alc_cut_db"] == 0.61 and row["alc_min_drive_db"] == 1.48
 
 
 def test_rig_cells_cannot_be_appended_to_a_corpus_without_tx_chain(tmp_path):

@@ -1697,8 +1697,9 @@ class Link:
             # bins): the level it stays under 99.9 % / 99.99 % of the time. The
             # peak above is ONE sample, so it depends on the data sent (0.7 dB
             # std across different Gaussian-noise signals, against 0.13 and 0.08
-            # dB for these; less for a modem that limits its own peak; an
-            # identical run repeats all three exactly) and a
+            # dB for these; less for a modem that limits its own peak; the same
+            # input samples repeat all three exactly, but two sessions of a real
+            # modem are not the same samples: EQUAL-PEP.md) and a
             # hard-keyed burst's sub-millisecond edge spike sets it. The rig
             # calibration prints the gain each would give and writes the peak's.
             stats["pa_in_p999"] = round(self.pa.in_percentile(0.999, ACT_THRESH), 1)

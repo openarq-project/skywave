@@ -918,46 +918,71 @@ def drive_cols(stats):
             "alc_cut_db": round(float(cut), 2) if str(cut) != "" else ""}
 
 
-def alc_reach(stats):
-    """How far one station's drive got over the ALC loop's level, in dB; None
-    without the loop or for a station that never keyed.
+def alc_station(stats):
+    """What the ALC loop did to one station: (deepest cut dB, peak re level dB),
+    or None without the loop, for a station that never keyed, or for statistics
+    no simulator writes. The peak is None when the loop cut: the envelope then
+    sits on the level (plus any onset allowance) and says nothing more."""
+    try:
+        if "alc_loop" not in stats:
+            return None
+        if float(stats.get("n", 0) or 0) * float(stats.get("duty", 0.0) or 0.0) <= 0:
+            return None
+        cut = float(stats.get("alc_cut_db_max", 0) or 0)
+        if cut > 0:
+            return cut, None
+        pin = float(stats.get("pa_in_robust_peak", 0) or 0)
+        vsat = float(stats.get("pa_vsat", 32767.0) or 32767.0)
+        level = vsat * 10.0 ** (float(stats.get("alc_level_db", -1.0)) / 20.0)
+        if not (pin > 0 and level > 0):
+            return None
+        return 0.0, 20 * math.log10(pin / level)
+    except (TypeError, ValueError, ArithmeticError, AttributeError):
+        return None
 
-    The deepest cut the loop made (`alc_cut_db_max`) when it cut at all.
-    Otherwise the station's envelope peak against the loop's level: negative
-    when it stayed under (the loop did nothing and the station ran at fixed
-    gain), positive only when everything over the level fell inside a preset's
-    onset allowance."""
-    if "alc_loop" not in stats:
+
+def alc_reach(stats):
+    """One station's figure for alc_min_drive_db; None where alc_station is.
+
+    Positive: the deepest cut the loop made, never less than 0.01, so positive
+    always means cut. Zero or negative: the loop never cut and the station ran at
+    fixed gain; the figure is its envelope peak against the loop's level, held
+    at 0 when the peak went over the level inside a preset's onset allowance."""
+    st = alc_station(stats)
+    if st is None:
         return None
-    if float(stats.get("n", 0) or 0) * float(stats.get("duty", 0.0) or 0.0) <= 0:
-        return None
-    cut = float(stats.get("alc_cut_db_max", 0) or 0)
+    cut, over = st
     if cut > 0:
-        return cut
-    pin = float(stats.get("pa_in_robust_peak", 0) or 0)
-    if pin <= 0:
-        return None
-    vsat = float(stats.get("pa_vsat", 32767.0) or 32767.0)
-    level = vsat * 10.0 ** (float(stats.get("alc_level_db", -1.0)) / 20.0)
-    return 20 * math.log10(pin / level)
+        return max(round(cut, 2), 0.01)
+    return min(round(over, 2), 0.0) + 0.0
 
 
 def alc_reach_col(both):
     """alc_min_drive_db: alc_reach of the least-driven station that keyed (see
     results_schema). `both` is read_np_stats_both's list. Blank without the loop."""
     got = [r for r in (alc_reach(d) for _, d in both) if r is not None]
-    return {"alc_min_drive_db": round(min(got), 2) + 0.0 if got else ""}
+    return {"alc_min_drive_db": min(got) if got else ""}
 
 
 def alc_unlevelled_warning(both):
-    """The text to print when a station never reached the ALC loop's level, or ""."""
-    short = [(sfx, d, r) for sfx, d, r in ((sfx, d, alc_reach(d)) for sfx, d in both)
-             if r is not None and round(r, 2) <= 0]
-    return "; ".join(
-        f"the station in npstats{sfx} never reached the ALC loop's level (peak "
-        f"{-r + 0.0:.2f} dB under it at SIM_ALC_LOOP_DRIVE_DB="
-        f"{float(d.get('alc_drive_db', 0) or 0):g}) and ran at fixed gain"
-        for sfx, d, r in short)
+    """The text to print when the ALC loop never cut a station, or ""."""
+    out = []
+    for sfx, d in both:
+        st = alc_station(d)
+        if st is None or st[0] > 0:
+            continue
+        over = st[1]
+        try:
+            drive = f"{float(d.get('alc_drive_db', 0) or 0):g}"
+        except (TypeError, ValueError):
+            drive = "?"
+        where = (f"its peak stayed {abs(min(over, 0.0)):.2f} dB under the loop's level"
+                 if over <= 0 else
+                 f"its peak went {over:.2f} dB over the loop's level, inside the "
+                 f"preset's onset allowance")
+        out.append(f"the station in npstats{sfx} was never cut by the ALC loop "
+                   f"({where}, at SIM_ALC_LOOP_DRIVE_DB={drive}) and ran at fixed gain")
+    return "; ".join(out)
 
 
 def calib_peak(stats):
@@ -1160,6 +1185,15 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     stall_fired = False
     attempts = 2  # one extra try, consumed ONLY on a connect-type failure (Mercury HD race)
     for att in range(attempts):
+        # Never read statistics this attempt did not produce: a file left at the
+        # path by an earlier run of the cell, by the attempt before a retry, or
+        # (under NP_STATS_DIR) by another cell at the same sigma and rep would
+        # fill this row's signal columns when this simulator writes none.
+        for sfx in (".11", ".22"):
+            try:
+                os.remove(npstats + sfx)
+            except OSError:
+                pass
         t0 = time.time()
         # The hard kill's wall instant, so an adapter can bound its own teardown
         # waits inside it (armstrong's orderly close, 2026-10-10).
@@ -1298,10 +1332,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     both = read_np_stats_both(npstats)
     unlevelled = alc_unlevelled_warning(both)
     if unlevelled:
-        # The row's alc_cut_db is the data-heavy direction's; this is the other
-        # one. alc_min_drive_db carries the figure.
-        print(f"[{modem}] WARNING: {unlevelled} -- this row compares a levelled "
-              f"station with an unlevelled one", flush=True)
+        # The row's alc_cut_db is the data-heavy direction's only; this covers
+        # either station. alc_min_drive_db carries the figure.
+        print(f"[{modem}] WARNING: {unlevelled} -- the loop did not level this "
+              f"row (alc_min_drive_db)", flush=True)
     act_rms = round(float(stats.get("act_rms", 0.0)), 1)
     gain = env.get("TXGAIN", "1.0")
     snr = snr3k_measured(act_rms, sigma)

@@ -507,6 +507,20 @@ def test_a_profile_can_say_off_in_any_of_the_usual_ways(tmp_path):
         assert tx_only_link(cs).pa.alc is None
 
 
+def test_a_profile_number_must_be_a_number_whatever_the_loop_says(tmp_path):
+    """SIM_ALC_LOOP=off in the ENVIRONMENT leaves the loop's knobs unread. A profile
+    is a typed file: a string where a number belongs is an error for every key, the
+    loop's included, and the simulator and hfchan fail the same way."""
+    from skywave import channel_profile
+    prof = tmp_path / "p.toml"
+    prof.write_text('[tx]\nchain = "rig"\nalc_loop = "off"\nalc_loop_drive_db = "3dB"\n')
+    loaded = channel_profile.load_profile(str(prof))
+    with pytest.raises(ValueError):
+        channel_profile.to_sim_env(loaded)
+    with pytest.raises(ValueError):
+        channel_profile.to_hfchan_defaults(loaded)
+
+
 def test_a_calibration_can_switch_off_a_loop_that_a_profile_sets(tmp_path):
     """The simulator applies a profile with setdefault, so a knob the calibration
     removed would come straight back from the profile. Saying off is enough."""
@@ -613,8 +627,9 @@ def test_row_says_how_far_the_least_driven_station_got():
     assert col([]) == {"alc_min_drive_db": ""}
     # one file missing: the other one answers
     assert col([(".11", data)]) == {"alc_min_drive_db": 1.48}
-    # a station that never keyed (a failed connect) is not an unlevelled station
-    silent = _loop_stats(0.0, 0, duty=0.0)
+    # a station that never keyed (a failed connect) is not an unlevelled station:
+    # its "peak" is whatever sat under the activity gate
+    silent = _loop_stats(0.0, 150, duty=0.0)
     assert col([(".11", data), (".22", silent)]) == {"alc_min_drive_db": 1.48}
     assert col([(".11", silent), (".22", silent)]) == {"alc_min_drive_db": ""}
     # the level is the cell's own, relative to the ceiling the cell ran
@@ -623,14 +638,46 @@ def test_row_says_how_far_the_least_driven_station_got():
         20 * np.log10(10000 / (20000.0 * 10 ** (-6.0 / 20))), 2)}
     # no "-0.0" in a results file
     assert str(col([(".11", _loop_stats(0.0, 29203))])["alc_min_drive_db"]) == "0.0"
+    # positive means cut, always: a cut too small for two decimals is still not 0.00
+    assert col([(".11", _loop_stats(0.003, 29204))]) == {"alc_min_drive_db": 0.01}
+    # statistics no simulator writes drop that station; they do not raise
+    for bad in ({"alc_level_db": None}, {"alc_cut_db_max": "abc"}, {"pa_vsat": "0"},
+                {"n": "many"}):
+        assert col([(".11", data), (".22", dict(ack, **bad))]) == \
+            {"alc_min_drive_db": 1.48}, bad
 
 
-def test_a_peak_inside_the_onset_allowance_counts_as_reaching_the_level():
-    """The legacy preset lets the first milliseconds through above the level. A
-    station whose only excursions fall inside that allowance is never cut, but it
-    did reach the level: the column reads how far over, not a shortfall."""
-    onset = _loop_stats(0.0, 32767)
-    assert sweep_runner.alc_reach_col([(".11", onset)]) == {"alc_min_drive_db": 1.0}
+def test_a_peak_inside_the_onset_allowance_is_not_a_levelled_station():
+    """`modern` and `legacy` let the first milliseconds of a transmission through
+    above the level (0.8 and 7 dB). A station whose only excursions fall inside
+    that allowance is never cut: it ran at fixed gain, so the column must not read
+    positive (it first read the peak over the level)."""
+    onset = _loop_stats(0.0, 32767, alc_loop="legacy(level@29204,rel=1700ms,"
+                                             "onset=+7dB/2ms/rearm5s)")
+    assert sweep_runner.alc_reach_col([(".11", onset)]) == {"alc_min_drive_db": 0.0}
+    msg = sweep_runner.alc_unlevelled_warning([(".11", onset)])
+    assert "was never cut by the ALC loop" in msg and "onset allowance" in msg
+    assert "1.00 dB over" in msg
+
+
+def test_an_onset_inside_the_allowance_reads_zero_in_the_simulator(tmp_path):
+    """The same through the real link: `modern`, bursts whose body sits 1 dB under
+    the level and whose hard start pokes over it inside the 0.8 dB allowance."""
+    stats = str(tmp_path / "s")
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP="modern", SIM_ALC_LOOP_DRIVE_DB="0")
+    link = tx_only_link(cs, stats_path=stats)
+    level = 32767.0 * 10 ** (-1 / 20)
+    t = np.arange(int(cs.FS * 0.5)) / cs.FS
+    burst = level * 10 ** (-1 / 20) * np.sin(2 * np.pi * 1000.0 * t)
+    burst[-480:] *= np.linspace(1.0, 0.0, 480)           # soft stop, hard start
+    x = np.concatenate([np.concatenate((np.zeros(int(cs.FS * 0.5)), burst))
+                        for _ in range(20)])
+    drive(link, cs, x[:len(x) // cs.BLOCK * cs.BLOCK])
+    link.write_stats()
+    d = json.load(open(stats))
+    assert d["alc_cut_db_max"] == 0.0 and d["pa_in_robust_peak"] > level
+    assert sweep_runner.alc_reach_col([(".11", d)]) == {"alc_min_drive_db": 0.0}
+    assert "onset allowance" in sweep_runner.alc_unlevelled_warning([(".11", d)])
 
 
 def test_both_statistics_files_are_read(tmp_path):
@@ -647,7 +694,15 @@ def test_the_unlevelled_station_is_named():
     data, ack = _loop_stats(1.479, 29203), _loop_stats(0.0, 28641, duty=0.08)
     msg = sweep_runner.alc_unlevelled_warning([(".11", data), (".22", ack)])
     assert ".22" in msg and "0.17 dB under" in msg and "SIM_ALC_LOOP_DRIVE_DB=1.5" in msg
-    assert ".11" not in msg
+    assert ".11" not in msg and "was never cut by the ALC loop" in msg
+    # exactly on the level with no cut is still a station the loop never touched
+    touch = _loop_stats(0.0, 32767.0 * 10 ** (-1 / 20))
+    assert sweep_runner.alc_reach_col([(".11", touch)]) == {"alc_min_drive_db": 0.0}
+    assert "0.00 dB under" in sweep_runner.alc_unlevelled_warning([(".11", touch)])
+    # the smallest cut is a cut: no warning, and no "-0.00"
+    assert sweep_runner.alc_unlevelled_warning([(".11", _loop_stats(0.003, 29204))]) == ""
+    assert "-0.00" not in sweep_runner.alc_unlevelled_warning(
+        [(".11", _loop_stats(0.0, 29203.59))])
     assert sweep_runner.alc_unlevelled_warning(
         [(".11", data), (".22", _loop_stats(1.33, 29204))]) == ""
     assert sweep_runner.alc_unlevelled_warning([]) == ""

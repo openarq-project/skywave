@@ -544,7 +544,8 @@ def main(argv=None):
                   f"pa: {env_pa.describe()}", file=sys.stderr)
             if env_pa.alc is not None:
                 # What the loop did. A signal that never reaches the level passes
-                # at fixed gain: the simulator's rows show that as
+                # at fixed gain, and so does one that goes over it only inside an
+                # onset allowance: the simulator's rows show both as
                 # alc_min_drive_db <= 0, and here it is said outright.
                 lp = env_pa.alc
                 if lp.cut_db_max > 0 or alc_in_peak <= 0:
@@ -558,7 +559,9 @@ def main(argv=None):
                           file=sys.stderr)
                 else:
                     print(f"hfchan: alc loop cut: none. The signal went over the "
-                          f"level only inside the preset's onset allowance",
+                          f"ALC loop's level only inside the preset's onset allowance "
+                          f"(peak {20.0 * np.log10(alc_in_peak / lp.level):.2f} dB over "
+                          f"it): it passed at fixed gain; raise DRIVE_DB to level it",
                           file=sys.stderr)
     return 0
 

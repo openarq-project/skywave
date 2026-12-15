@@ -380,18 +380,19 @@ f1) are splatter in the opposite sideband: real, transmitted, and rejected
 by the far receiver's sideband filter. Taking the plain real part folds
 them back into the passband, which overstates in-band distortion power.
 By how much depends on the waveform's bandwidth, the curve, and the backoff
-(measured on noise-like signals, four seeds each):
+(measured on noise-like signals, ten seeds of 10 s each; backoff is the
+ceiling over the signal's rms envelope):
 
 | Signal band | Curve | 3 dB backoff | 5 dB | 8 dB |
 |---|---|---|---|---|
-| 150-2900 Hz | hard | +0.8 dB | +0.9 dB | +1.1 to +1.4 dB |
-| 150-2900 Hz | Rapp p=2 | +0.7 dB | +0.7 dB | +0.7 dB |
-| 500-2500 Hz | hard | +0.2 dB | +0.2 to +0.3 dB | +0.4 to +0.7 dB |
-| 500-2500 Hz | Rapp p=2 | +0.1 dB | +0.1 dB | +0.1 dB |
+| 150-2900 Hz | hard | +0.8 dB | +0.8 to +1.0 dB | +0.9 to +2.2 dB |
+| 150-2900 Hz | Rapp p=2 | +0.7 dB | +0.7 to +0.8 dB | +0.7 to +0.8 dB |
+| 500-2500 Hz | hard | +0.2 dB | +0.2 to +0.4 dB | -0.1 to +1.1 dB |
+| 500-2500 Hz | Rapp p=2 | +0.1 to +0.2 dB | +0.1 to +0.2 dB | +0.1 to +0.2 dB |
 
-(Distortion is counted inside the signal's own band. The hard-limit
-figures at 8 dB backoff, where there is little distortion to measure,
-scatter by several tenths of a dB from seed to seed.)
+(Distortion is counted inside the signal's own band. A hard limit at 8 dB
+backoff clips a handful of peaks in 10 s, so there is little distortion to
+measure and the figure moves by more than 1 dB from seed to seed.)
 
 A wide waveform is charged more than a narrow one, so the fold is a bias
 between the things being compared, not a constant. The stage therefore
@@ -427,8 +428,8 @@ Two consequences of working on the envelope, both easy to trip over:
 
 Delay. The analytic signal comes from an FIR Hilbert transformer whose
 length sets how close to the band edges it stays accurate. The data
-passband starts at 150 Hz, which needs 511 taps at 48 kHz (within 0.05 dB
-from 150 Hz up; the 255 taps the legacy fade stage uses are 2.7 dB down
+passband starts at 150 Hz, which needs 511 taps at 48 kHz (within 0.06 dB
+from 150 Hz up at either cable rate; the 255 taps the legacy fade stage uses are 2.7 dB down
 there). The length scales with the cable rate, so the delay is 5.3 ms at
 any rate. The wanted-sideband projection needs a second transformer of the
 same length, for 10.6 ms in total (5.3 ms with `fold`). A shorter second
@@ -441,12 +442,12 @@ over its length. What counts is the narrower of the two guard bands, the
 low edge or the distance from the high edge to half the cable rate; the
 length scales as 150 Hz over that, between 150 and 300 Hz:
 
-| TX filter | Taps at 48 kHz (8 kHz) | PA delay | with `fold` |
+| TX filter | Taps at 48 kHz (8 kHz) | PA delay at 48 kHz (8 kHz) | with `fold` |
 |---|---|---|---|
-| `data`, 150-2900 Hz (default) | 511 (85) | 10.6 ms | 5.3 ms |
-| `default` 300-2700 Hz, `narrow` 300-2400 Hz | 255 (43) | 5.3 ms | 2.7 ms |
-| custom, 200-2800 Hz | 383 (63) | 8.0 ms | 4.0 ms |
-| none, or a low edge under 150 Hz | 511 (85) | 10.6 ms | 5.3 ms |
+| `data`, 150-2900 Hz (default) | 511 (85) | 10.6 (10.5) ms | 5.3 (5.3) ms |
+| `default` 300-2700 Hz, `narrow` 300-2400 Hz | 255 (43) | 5.3 (5.3) ms | 2.7 (2.6) ms |
+| custom, 200-2800 Hz | 383 (63) | 8.0 (7.8) ms | 4.0 (3.9) ms |
+| none, or a low edge under 150 Hz | 511 (85) | 10.6 (10.5) ms | 5.3 (5.3) ms |
 
 The shorter transformer costs no accuracy. Streaming stage against an FFT
 reference, distortion compared per sub-band after the receive filter
@@ -460,8 +461,15 @@ force.
 
 VOX keying follows the delayed signal. A PTT edge is not
 delayed, so the hang tail (`SIM_HANG_MS`, at least one block) is what
-carries the end of each burst, the last 10.6 ms of it with the data filter;
-the simulator warns at startup if the hang is too short for that. With the data filter and no fade an ARQ round
+carries the end of each burst, the last 10.6 ms of it with the data filter.
+The hang has to cover the PA delay, the TX filter's ringing (allowed as
+2000/f_low ms: 13 ms from 150 Hz, 7 ms from 300 Hz), the part of the link
+delay beyond whole blocks (the gate follows only the whole blocks), and a
+fade's longest path delay. That is 27 ms for the data filter at the
+shipped 3 ms link delay, against a default hang of 80 ms, and the simulator
+warns at startup when the hang is shorter than the sum. A single 21 ms
+block of hang is not enough with the data filter: at a 15 ms link delay it
+cuts the last 5 ms of every burst. With the data filter and no fade an ARQ round
 trip is about 21 ms longer under `rig` than under `legacy`; Section 6.4
 gives the other cases.
 
@@ -482,8 +490,9 @@ over-driven 60 Hz tone shows a third harmonic at -22 dB), so the simulator
 warns at startup when `rig` runs with no TX filter or one reaching below
 150 Hz (or, at an 8 kHz cable rate, above 3850 Hz, where the transformer
 rolls off toward half the cable rate in the same way). And at an 8 kHz cable rate the sampled envelope misses the true
-peak between samples: by 0.15 dB on average and up to 0.3 dB for a
-150-2900 Hz signal, a little less for a narrower one. That reaches the
+peak between samples: by about 0.1 dB on average and up to 0.4 dB (the
+peak of a 2 s noise-like signal, 40 seeds, 150-2900 or 300-2700 Hz; half
+that for 300-2400 Hz). That reaches the
 reported peak and the calibration at `SIM_FS=8000`, not the distortion.
 
 The BER penalty from PA nonlinearity is mild for serial-tone or PSK

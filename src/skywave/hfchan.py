@@ -306,9 +306,10 @@ def main(argv=None):
     if a.tx_chain not in ("legacy", "rig"):
         sys.exit(f"hfchan: unknown transmit chain '{a.tx_chain}' (profile [tx] chain "
                  "or --tx-chain: use legacy or rig)")
-    # A rig profile run with --tx-chain legacy: its ALC and TX filter belong to
-    # the chain that was overridden, so they go with it (the same flags typed on
-    # the command line are still refused below).
+    # A profile's ALC and TX filter belong to the rig chain. When the chain that
+    # runs is legacy (the profile names none, or --tx-chain legacy overrode a rig
+    # profile), they go unused, as they always did (the same flags typed on the
+    # command line are still refused below).
     given = [v.split("=", 1)[0] for v in
              (sys.argv[1:] if argv is None else [str(v) for v in argv])]
 

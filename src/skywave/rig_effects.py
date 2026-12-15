@@ -233,9 +233,11 @@ def _kaiser_hilbert(ntaps, beta=5.0):
     the window differs because a PA is a nonlinearity. A gain error e in the
     quadrature arm puts a ripple of relative size e on |z| at twice each tone
     frequency, and g(|z|) turns that into harmonics a real RF PA does not make.
-    Measured 2026-12-14, 511 taps at 48 kHz, two tones 1.4x over VSAT: Hamming
-    leaves 3f1 / 2f1+f2 at -78 dB re one tone, Kaiser beta=5 below -89 dB, and
-    Kaiser is also flatter at the band edge (-0.04 vs -0.08 dB at 150 Hz).
+    Measured 2026-12-14, 511 taps at 48 kHz, 1000 + 1270 Hz at 1.4x VSAT through
+    the hard limit: Hamming leaves 3f1 / 2f1+f2 at -86 / -83 dB re one tone,
+    Kaiser beta=5 at -107 / -96 dB (tests/test_envelope_pa.py holds every sum
+    product under -90 dB, which Hamming fails). Kaiser is also flatter at the
+    band edge (-0.04 vs -0.08 dB at 150 Hz).
     Returns (h, group_delay_samples)."""
     if ntaps % 2 == 0:
         ntaps += 1

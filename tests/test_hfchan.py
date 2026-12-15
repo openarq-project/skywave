@@ -317,10 +317,11 @@ def test_profile_selects_the_rig_chain(tmp_path):
     prof.write_text('[tx]\nchain = "rig"\npa_rapp_p = 2\nalc_db = 3\n')
     d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
     assert d["tx_chain"] == "rig" and d["alc"] == "3" and d["pa_rapp"] == "2"
-    # a legacy-chain profile's alc_db stays a harness-only field for hfchan, as before
+    # a profile that names no chain still maps alc_db (--tx-chain rig may be typed);
+    # hfchan drops it when the run is legacy
     prof.write_text('[tx]\nalc_db = 3\n')
     d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
-    assert "alc" not in d and "tx_chain" not in d
+    assert d["alc"] == "3" and "tx_chain" not in d
     inp = tmp_path / "in.raw"
     _tone(inp, secs=0.5)
     prof.write_text('[tx]\nchain = "rig"\nalc_db = 3\n')
@@ -383,9 +384,9 @@ def test_profile_rig_bpf_is_the_tx_filter_under_rig_and_agc_off_is_off(tmp_path)
     prof.write_text('[tx]\nchain = "rig"\n[rx]\nrig_bpf = "off"\n')
     d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
     assert d["tx_ssbfilt"] == "off"
-    prof.write_text('[rx]\nrig_bpf = "narrow"\n')            # legacy: as before
+    prof.write_text('[rx]\nrig_bpf = "narrow"\n')            # no chain named: still mapped
     d = channel_profile.to_hfchan_defaults(channel_profile.load_profile(str(prof)))
-    assert "tx_ssbfilt" not in d
+    assert d["tx_ssbfilt"] == "300,2400" and "tx_chain" not in d
 
 
 @pytest.mark.parametrize("extra_env,extra_args", [
@@ -424,6 +425,41 @@ def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
     want = drive(tx_only_link(cs), cs, x)
     assert np.max(np.abs(got)) > 8000
     assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
+
+
+def test_rig_typed_over_a_chainless_profile_takes_the_profiles_alc_and_filter(tmp_path):
+    """A profile that names no chain, run with --tx-chain rig: hfchan runs the ALC
+    and the TX filter the simulator runs from the same profile under
+    SIM_TX_CHAIN=rig. (It used to take them only when the PROFILE said rig, and
+    quietly ran 150-2900 Hz with no ALC here.)"""
+    from skywave import channel_profile
+    from test_tx_chain_order import load_shipped, tx_only_link, drive
+    from test_envelope_pa import band_noise
+    prof = tmp_path / "p.toml"
+    prof.write_text('[tx]\nalc_db = 3\n[rx]\nrig_bpf = "default"\n')
+    x = np.zeros(8000 * 2)
+    x[3000:] = np.round(band_noise(8000, 300, 2700, 2.0, seed=4, rms=5000.0))[3000:]
+    x = x[:len(x) // 1024 * 1024]
+    inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
+    x.astype("<i2").tofile(inp)
+    stats = _run(inp, outp, "--profile", prof, "--tx-chain", "rig", "--pa-rapp",
+                 "2,16000", "--gain", "2.0", "--sigma", "0", "--ssbfilt", "0")
+    assert "tx_ssbfilt: 300-2700  alc: 3 " in stats
+    got = np.fromfile(outp, dtype="<i2").astype(np.float64)
+    env = channel_profile.to_sim_env(channel_profile.load_profile(str(prof)))
+    assert env["SIM_RIG_BPF"] == "default" and env["SIM_ALC_OVERSHOOT_DB"] == "3"
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_LINK_DELAY_MS="0", **env)
+    want = drive(tx_only_link(cs), cs, x)
+    assert np.max(np.abs(got)) > 8000
+    assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
+    # the same profile without the flag is the legacy run it always was
+    legacy = _run(inp, outp, "--profile", prof, "--sigma", "0", "--ssbfilt", "0")
+    assert "tx_chain" not in legacy
+    plain = tmp_path / "plain.raw"
+    _run(inp, plain, "--sigma", "0", "--ssbfilt", "0")
+    assert outp.read_bytes() == plain.read_bytes()
 
 
 def test_rig_shift_adds_no_delay_and_the_pa_follows_the_tx_filter(tmp_path):

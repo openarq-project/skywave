@@ -404,15 +404,16 @@ def test_rig_warns_when_the_hang_cannot_cover_the_chain_delay(capsys):
     assert "SIM_HANG_MS" not in capsys.readouterr().err
 
 
-def _ptt_tail_loss_db(hang_ms, block=64):
+def _ptt_tail_loss_db(hang_ms, block=64, **over):
     """Energy a half-duplex PTT link fails to deliver, in dB re the burst, against
     the same burst through a full-duplex link (which delivers everything)."""
     burst = np.round(band_noise(48000, 300, 2700, 0.25, seed=11, rms=6000.0))
     outs = {}
     for name, hd in (("hd", "1"), ("fd", "0")):
-        cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX=hd, SIM_PTT="1",
-                          SIM_BLOCK=block, SIM_HANG_MS=hang_ms, SIM_TR_KEY_MS="0",
-                          SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0")
+        cs = load_shipped(**dict(dict(
+            SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX=hd, SIM_PTT="1", SIM_BLOCK=block,
+            SIM_HANG_MS=hang_ms, SIM_TR_KEY_MS="0", SIM_RX_PAD_DB="0",
+            SIM_LINK_DELAY_MS="0"), **over))
         ab, _ba, ptt = built_pair(cs)
         nb = len(burst) // cs.BLOCK
         out = []
@@ -430,12 +431,68 @@ def _ptt_tail_loss_db(hang_ms, block=64):
 
 
 def test_rig_ptt_tail_needs_the_hang_the_warning_asks_for():
-    """The boundary the default-block test cannot reach (one 21 ms block of hang
-    always covers the 10.6 ms PA delay). With 1.3 ms blocks: a hang past the
-    warning threshold (2 x PA delay = 21 ms) delivers the tail; a hang shorter
-    than the PA delay cuts it, which is what the startup warning is for."""
+    """With 1.3 ms blocks: a hang past the warning threshold (PA delay + filter
+    ringing = 24 ms) delivers the tail; a hang shorter than the PA delay cuts
+    it, which is what the startup warning is for."""
     assert _ptt_tail_loss_db(hang_ms="28") < -60.0
     assert _ptt_tail_loss_db(hang_ms="8") > -45.0
+
+
+# One block of hang is 21.3 ms here, two are 42.7. `cut` marks the cells where the
+# half-duplex link plainly loses the end of the burst.
+@pytest.mark.parametrize("env,warns,cut", [
+    ({"SIM_LINK_DELAY_MS": "0"}, True, False),           # PA 10.6 + filter 13.3 > 21.3
+    ({"SIM_LINK_DELAY_MS": "15"}, True, True),           # cuts into the signal itself
+    ({"SIM_LINK_DELAY_MS": "24"}, True, False),          # 1 block + 2.7 ms: the 2.7 counts
+    ({"SIM_LINK_DELAY_MS": "3", "SIM_HANG_MS": "43"}, False, False),
+    ({"SIM_LINK_DELAY_MS": "15", "SIM_HANG_MS": "43"}, False, False),
+    ({"SIM_LINK_DELAY_MS": "24", "SIM_HANG_MS": "43"}, False, False),
+    ({"SIM_RIG_BPF": "default", "SIM_LINK_DELAY_MS": "8"}, False, False),
+    ({"SIM_RIG_BPF": "default", "SIM_LINK_DELAY_MS": "20"}, True, True),
+    ({"SIM_RIG_BPF": "off", "SIM_LINK_DELAY_MS": "8"}, False, False),
+    ({"SIM_RIG_BPF": "off", "SIM_LINK_DELAY_MS": "11"}, True, True),
+    ({"SIM_PA_SIDEBAND": "fold", "SIM_LINK_DELAY_MS": "2"}, False, False),
+    ({"SIM_PA_SIDEBAND": "fold", "SIM_LINK_DELAY_MS": "20"}, True, True),
+    ({"SIM_RIG_ORDER": "12", "SIM_LINK_DELAY_MS": "0"}, True, False),
+])
+def test_rig_hang_warning_fires_wherever_the_tail_is_cut(capsys, env, warns, cut):
+    """The hang has to cover the PA delay, the TX filter's ringing and the part
+    of the link delay the gate does not follow. (The warning used to compare the
+    hang with twice the PA delay alone: one block of hang never tripped it, and a
+    15 ms link delay then cut 5 ms off the end of every burst in silence.)"""
+    env = dict({"SIM_HANG_MS": "22"}, **env)
+    hang = env.pop("SIM_HANG_MS")
+    loss = _ptt_tail_loss_db(hang, block=1024, **env)
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_PTT="1",
+                      SIM_HANG_MS=hang, **env)
+    capsys.readouterr()
+    assert not isinstance(cs.build_channel_effects(), int)
+    warned = "SIM_HANG_MS" in capsys.readouterr().err
+    assert warned == warns
+    assert warned or loss < -60.0, f"lost {loss:.1f} dB without a warning"
+    if cut:
+        assert loss > -40.0, f"this cell is meant to show a cut (lost {loss:.1f} dB)"
+
+
+def test_rig_hang_warning_counts_a_fades_path_delay_and_fold_stage_delays(capsys):
+    """A fade's second path arrives its path delay later; under fold the fade and
+    the frequency shift also add their own Hilbert delays."""
+    def need(**env):
+        cs = load_shipped(SIM_TX_CHAIN="rig", SIM_HALF_DUPLEX="1", SIM_PTT="1", **env)
+        eff = cs.build_channel_effects()
+        capsys.readouterr()
+        return cs.rig_ptt_tail_ms(cs.make_envelope_pa(eff.rig_ab_tx.band),
+                                  eff.rig_ab_tx.band, eff.fade_ab, eff.fx_ab.foff)[0]
+    base = need(SIM_LINK_DELAY_MS="0")
+    assert abs(base - (10.625 + 2000.0 / 150)) < 0.01
+    assert abs(need(SIM_LINK_DELAY_MS="3") - base - 3.0) < 0.01
+    assert abs(need(SIM_LINK_DELAY_MS="0", SIM_WATTERSON="poor") - base - 2.0) < 0.01
+    assert abs(need(SIM_LINK_DELAY_MS="0", SIM_FOFF_HZ="10") - base) < 0.01
+    fold = need(SIM_LINK_DELAY_MS="0", SIM_PA_SIDEBAND="fold")
+    assert abs(fold - (5.3125 + 2000.0 / 150)) < 0.01
+    both = need(SIM_LINK_DELAY_MS="0", SIM_PA_SIDEBAND="fold", SIM_WATTERSON="poor",
+                SIM_FOFF_HZ="10")
+    assert abs(both - fold - (2.0 + 2 * 127 * 1000.0 / 48000)) < 0.01
 
 
 def test_rig_vox_keys_later_by_the_pa_delay():

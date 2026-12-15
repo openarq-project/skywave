@@ -265,6 +265,45 @@ if PA_SIDEBAND and PA_SIDEBAND not in PA_SIDEBANDS:
                      f"(use {'|'.join(PA_SIDEBANDS)})")
 
 
+def rig_ptt_tail_ms(pa, rig_band, fade, foff):
+    """How long after a PTT edge a SIM_TX_CHAIN=rig burst is still arriving at the
+    half-duplex deliver gate, in ms, and the breakdown as text. The hang tail has
+    to cover it. Four things keep the signal behind its PTT edge:
+
+    - the PA's delay;
+    - the TX filter's ringing: 2000/f_low ms for the order-6 filter (13 ms from
+      150 Hz, 7 ms from 300 Hz), scaled with the order. Measured, the energy
+      still to come falls 60 dB under a 250 ms burst at 1250 to 1700/f_low ms,
+      depending on how much of the burst sits at the filter's low edge;
+    - the part of the link delay the gate does not follow. The gate is delayed
+      by the link delay's whole blocks (Link._rfq), the signal by all of it;
+    - the fade's longest path delay, and under SIM_PA_SIDEBAND=fold the fade's
+      and the frequency shift's own Hilbert delays (otherwise they take the PA's
+      complex output and add none).
+
+    The legacy chain has the last three too and never warned; its tail is
+    shorter by the PA delay and the default 80 ms hang covers both."""
+    parts = [("PA", pa.delay_ms)]
+    if rig_band is not None:
+        parts.append(("TX filter", 2000.0 / max(rig_band[0], 1.0) * RIG_ORDER / 6.0))
+    if LINK_DELAY_SAMP % BLOCK:
+        parts.append(("link delay", 1000.0 * (LINK_DELAY_SAMP % BLOCK) / FS))
+    carried = PA_SIDEBAND != "fold"
+    samp = 0
+    if fade is not None:
+        chans = ([ch for _n, ch, _a, _b in fade.segs if ch is not None]
+                 if hasattr(fade, "segs") else [fade])
+        samp += max([int(getattr(ch, "delay", 0)) for ch in chans] or [0])
+        if not carried:
+            samp += max([int(getattr(ch, "gdelay", 0)) for ch in chans] or [0])
+    if foff is not None and not carried:
+        samp += int(foff.gdelay)
+    if samp:
+        parts.append(("fade/offset", 1000.0 * samp / FS))
+    return (sum(ms for _n, ms in parts),
+            " + ".join(f"{n} {ms:.1f}" for n, ms in parts))
+
+
 def make_envelope_pa(band=None, analytic=False):
     """One direction's envelope PA for SIM_TX_CHAIN=rig, from the PA knobs. `band`
     = (lo, hi) of the TX rig filter ahead of it, or None without one: it sizes the
@@ -2242,15 +2281,6 @@ def build_channel_effects():
                   f"PA is accurate up to {FS / 2.0 - 150.0:g} Hz, and content above "
                   "that is distorted as if clipped per sample",
                   file=sys.stderr, flush=True)
-        # A PTT edge is not delayed but the signal is (the PA's Hilbert delay, plus
-        # the filter's): the hang tail is what delivers a burst's last samples.
-        # (VOX keys on the delayed signal itself, so it needs no such margin.)
-        if HALF_DUPLEX and SIM_PTT and HANG_BLOCKS * BLOCK_MS < 2.0 * _pa.delay_ms:
-            print(f"channel_sim: WARNING SIM_HANG_MS={HANG_MS:g} "
-                  f"(= {HANG_BLOCKS} block(s), {HANG_BLOCKS * BLOCK_MS:.1f} ms) is "
-                  f"under twice the SIM_TX_CHAIN=rig PA delay ({_pa.delay_ms:.1f} "
-                  "ms): the end of each burst may be cut at unkey",
-                  file=sys.stderr, flush=True)
 
     # Per-direction effects bundles (independent state). Differential
     # knobs get opposite signs per direction; the impulsive-noise calibration is
@@ -2417,6 +2447,18 @@ def build_channel_effects():
             fx_desc.append(fx_ab.qrm.describe())
             if QRM_REPLAY_BA:
                 fx_desc.append(fx_ba.qrm.describe().replace("qrm=", "qrm_ba=", 1))
+
+    if TX_CHAIN == "rig" and HALF_DUPLEX and SIM_PTT:
+        # A PTT edge is not delayed but the signal is: the hang tail is what
+        # delivers a burst's last samples. (VOX keys on the delayed signal
+        # itself, so it needs no such margin.)
+        _need, _parts = rig_ptt_tail_ms(_pa, rig_band, fade_ab, fx_ab.foff)
+        if HANG_BLOCKS * BLOCK_MS < _need:
+            print(f"channel_sim: WARNING SIM_HANG_MS={HANG_MS:g} "
+                  f"(= {HANG_BLOCKS} block(s), {HANG_BLOCKS * BLOCK_MS:.1f} ms) is "
+                  f"under the {_need:.1f} ms a SIM_TX_CHAIN=rig burst takes to "
+                  f"clear the gate after unkey ({_parts}): the end of each burst "
+                  "may be cut", file=sys.stderr, flush=True)
 
     return _types.SimpleNamespace(
         fade_ab=fade_ab,

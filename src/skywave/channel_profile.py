@@ -156,7 +156,9 @@ def to_sim_env(prof):
 
 def to_hfchan_defaults(prof):
     """Map a canonical profile to hfchan argparse defaults (dest -> value). Harness-only
-    fields (link/tr/alc/clock_ppm/reverse/rig_bpf) have no hfchan knob and are skipped."""
+    fields (link/tr/clock_ppm/reverse) have no hfchan knob and are skipped. alc_db and
+    rig_bpf are hfchan's rig-chain knobs (--tx-alc, --tx-ssbfilt): they are always
+    mapped, and hfchan drops them when the chain it ends up running is legacy."""
     d = {}
     meta, fade, noise = prof.get("meta", {}), prof.get("fade", {}), prof.get("noise", {})
     offset, tx, rx, qrm = (prof.get(s, {}) for s in ("offset", "tx", "rx", "qrm"))
@@ -184,13 +186,17 @@ def to_hfchan_defaults(prof):
         d["pa_rapp"] = str(tx["pa_rapp_p"])
     if "chain" in tx:
         d["tx_chain"] = str(tx["chain"]).strip().lower()
-    # hfchan has an ALC only in its rig chain; under legacy alc_db stays the
-    # harness-only field it always was for hfchan.
-    if d.get("tx_chain") == "rig" and "alc_db" in tx:
+    # hfchan has an ALC and a TX filter only in its rig chain. Both are mapped
+    # whatever chain the PROFILE names, because --tx-chain rig on the command
+    # line can select the chain too, and the simulator applies the same two
+    # fields under SIM_TX_CHAIN=rig however the chain was chosen. hfchan.main()
+    # drops them when the chain it resolves is legacy, where they stay the
+    # harness-only fields they always were for hfchan.
+    if "alc_db" in tx:
         d["alc"] = _fmt(float(tx["alc_db"]))
     # Under rig the profile's rig passband is hfchan's TX filter too, as it is the
     # simulator's (hfchan's RX filter stays ch's fixed 300-2700 Hz --ssbfilt).
-    if d.get("tx_chain") == "rig" and "rig_bpf" in rx:
+    if "rig_bpf" in rx:
         name = str(rx["rig_bpf"]).strip().lower()
         band = RIG_BPF_BANDS.get(name)
         d["tx_ssbfilt"] = ("off" if name in _OFF else

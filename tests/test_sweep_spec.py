@@ -779,6 +779,14 @@ def test_rig_cell_without_rig_calibration_stops_at_load(tmp_path, monkeypatch):
          "env": {"SIM_TX_CHAIN": "rig"}}])
     out = tmp_path / "out.csv"
     monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, str(out), "t"])
+
+    def _must_not_run(*a, **k):
+        # Fail closed: if the load-time refusal ever regressed, this main() would
+        # go on to run real cells, and a real adapter's cleanup kills by pattern.
+        raise AssertionError("the sweep went past the load-time refusal")
+    monkeypatch.setattr(sweep_runner, "run_cell", _must_not_run)
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _must_not_run)
+    monkeypatch.setattr(sweep_runner.sp, "run", _must_not_run)
     with pytest.raises(SystemExit) as e:
         sweep_runner.main()
     assert "loopback_txgain.rig.txt" in str(e.value)

@@ -156,7 +156,9 @@ def test_onset_after_a_short_gap_is_bounded_by_the_extra_cut_the_burst_needs():
     """Re-arm (85 ms) is much shorter than release (750 ms) in the modern preset,
     so a new burst often starts with cut still held. The onset then lets through
     at most the preset's overshoot, and only as far as the new burst needs MORE
-    cut than is held: a louder burst overshoots, a quieter one does not."""
+    cut than is held AFTER ITS DECAY over the gap. So it is not "louder overshoots,
+    quieter does not": a burst a little quieter than the last one still overshoots
+    once the held cut has decayed below what it needs."""
     kw = dict(release_ms=750.0, overshoot_db=0.8, settle_ms=25.0)
     gap = np.zeros(int(0.1 * FS))
 
@@ -170,6 +172,11 @@ def test_onset_after_a_short_gap_is_bounded_by_the_extra_cut_the_burst_needs():
     # 6 dB of cut decays to 5.25 dB in 100 ms: more than the 2 dB burst needs
     assert second_burst_peak(6.0, 2.0) == pytest.approx(2.0 - 6.0 * math.exp(-0.1 / 0.75),
                                                         abs=0.01)
+    # the rule, for a quieter, an equal and a louder second burst (seventh review)
+    for first, second in ((6.0, 5.5), (3.0, 3.0), (2.0, 2.3)):
+        want = min(second - first * math.exp(-0.1 / 0.75), 0.8)
+        assert want > 0.2
+        assert second_burst_peak(first, second) == pytest.approx(want, abs=0.01)
 
 
 def test_an_empty_block_changes_nothing():
@@ -466,6 +473,40 @@ def test_an_explicit_off_leaves_the_loops_knobs_inert():
         assert link.pa is None or (link.pa.alc is None and link._alc_drive == 1.0)
 
 
+def test_an_explicit_off_also_covers_values_that_do_not_parse():
+    """Inert means inert: under an explicit off the loop's numbers are not read, so
+    a value that is not a number cannot stop the run (a calibration passes the
+    caller's knobs through under its own off)."""
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP="off", SIM_ALC_LOOP_DRIVE_DB="3dB",
+                      SIM_ALC_LOOP_LEVEL_DB="banana", SIM_ALC_LOOP_RELEASE_MS="0x3")
+    assert not isinstance(cs.build_channel_effects(), int)
+    assert tx_only_link(cs).pa.alc is None
+    with pytest.raises(ValueError):                     # with the loop on they are read
+        load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP="modern", SIM_ALC_LOOP_DRIVE_DB="3dB")
+    load_shipped()                                      # leave a loadable module behind
+
+
+def test_the_range_refusal_names_the_range(capsys):
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_ALC_LOOP="ideal", SIM_ALC_LOOP_DRIVE_DB="200.5")
+    assert cs.build_channel_effects() == 2
+    err = capsys.readouterr().err
+    assert "0..200" in err and "-200..0" in err and "1..1e+07" in err
+
+
+def test_a_profile_can_say_off_in_any_of_the_usual_ways(tmp_path):
+    """`alc_loop = false` (or "none", "0", "") in a profile is off, to the simulator
+    as it is to hfchan: it used to reach the simulator as an unknown preset name."""
+    from skywave import channel_profile
+    prof = tmp_path / "p.toml"
+    for off in ('false', '"none"', '"0"', '""', '"Off"'):
+        prof.write_text(f'[tx]\nchain = "rig"\nalc_loop = {off}\nalc_loop_drive_db = 6\n')
+        env = channel_profile.to_sim_env(channel_profile.load_profile(str(prof)))
+        assert env["SIM_ALC_LOOP"] == "off", off
+        cs = load_shipped(SIM_PROFILE=str(prof))
+        assert not isinstance(cs.build_channel_effects(), int), off
+        assert tx_only_link(cs).pa.alc is None
+
+
 def test_a_calibration_can_switch_off_a_loop_that_a_profile_sets(tmp_path):
     """The simulator applies a profile with setdefault, so a knob the calibration
     removed would come straight back from the profile. Saying off is enough."""
@@ -580,6 +621,20 @@ def test_calibration_runs_with_the_loop_off(tmp_path, monkeypatch):
     assert (tmp_path / "results" / "loopback_txgain.rig.txt").read_text() == "1.3171\n"
 
 
+def test_calibration_says_off_on_the_legacy_chain_too(tmp_path, monkeypatch):
+    """The loop's knobs in the caller's environment with no SIM_ALC_LOOP beside
+    them would be refused by the simulator; the calibration's own off makes them
+    inert on either chain (the fold of the sixth review stopped removing them)."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    monkeypatch.delenv("SIM_ALC_LOOP", raising=False)
+    monkeypatch.setenv("SIM_ALC_LOOP_DRIVE_DB", "6")
+    seen = []
+    _fake_ladder(monkeypatch, tmp_path, {"robust_peak": 17232, "papr_robust_db": 11.4}, seen)
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    assert seen and all(env["SIM_ALC_LOOP"] == "off" for env in seen)
+
+
 def test_calibration_refuses_statistics_from_a_levelled_run(tmp_path, monkeypatch, capsys):
     """An adapter's own environment can turn the loop back on. The sim says so in
     its statistics, and a peak taken after the loop must not set a gain."""
@@ -599,4 +654,6 @@ def test_profile_selects_the_loop(tmp_path):
     loaded = channel_profile.load_profile(str(prof))
     env = channel_profile.to_sim_env(loaded)
     assert env["SIM_ALC_LOOP"] == "modern" and float(env["SIM_ALC_LOOP_DRIVE_DB"]) == 4.5
-    assert channel_profile.to_hfchan_defaults(loaded)["alc_loop"] == "modern,4.5"
+    # hfchan gets the name and the numbers apart, so a typed name keeps the numbers
+    d = channel_profile.to_hfchan_defaults(loaded)
+    assert d["alc_loop"] == "modern" and d["alc_loop_profile"] == {"alc_loop_drive_db": 4.5}

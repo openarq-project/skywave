@@ -352,13 +352,21 @@ envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
   the overshoot can never exceed the cut being applied, and there is none
   without ALC action. Cut still held from the previous burst counts against
   it: the onset lets through only as much as the new burst needs more cut
-  than is held. With `modern` (re-arm 85 ms, release 750 ms) that is the
-  usual case: a louder burst after a short gap overshoots by the full
-  0.8 dB, a quieter one by nothing. The onset-only stage (`SIM_ALC_PRESET`,
-  `SIM_ALC_OVERSHOOT_DB`) and the loop are refused together.
+  than is held, after that held cut has decayed over the gap, and never more
+  than the preset's figure. With `modern` (re-arm 85 ms, release 750 ms) cut
+  is usually still held when the next burst starts. After a 100 ms gap, a
+  burst 3 dB into the loop that follows an equal one starts 0.37 dB over the
+  threshold; one 5.5 dB in that follows a 6 dB one starts 0.25 dB over; one
+  that needs less than the decayed cut does not overshoot. So "louder
+  overshoots, quieter does not" is not the rule. The onset-only stage
+  (`SIM_ALC_PRESET`, `SIM_ALC_OVERSHOOT_DB`) and the loop are refused together.
 - `SIM_ALC_LOOP=off`, set explicitly, switches the loop off over a profile
-  or an environment that sets it, and leaves the loop's other knobs inert.
-  Those knobs with no `SIM_ALC_LOOP` at all are refused as a mistake.
+  or an environment that sets it, and leaves the loop's other knobs inert
+  (they are not read, so even a value that is not a number is ignored).
+  Those knobs with no `SIM_ALC_LOOP` at all are refused as a mistake. A
+  profile's `alc_loop = false`, `"none"`, `"0"` or `""` is the same explicit
+  off. `hfchan --tx-alc-loop` over a `--profile` replaces only the fields it
+  gives, as `SIM_ALC_LOOP` and its knobs do over a `SIM_PROFILE`.
 
 | `SIM_ALC_LOOP` | Onset overshoot | Re-arm | Release | Basis |
 |---|---|---|---|---|
@@ -385,18 +393,18 @@ What is and is not anchored:
   ALC action costs a neighbour and, to some degree, the signal itself.
 
 For a modem the release matters when it is comparable to the gaps between
-one station's bursts. armstrong on bench4 (2026-12-15, the simulator's PTT
-log): bursts of 0.45 to 11 s (median about 1.3 s), and gaps between one
-station's own bursts of 2.5 to 14 s, 58 of 86 of them under 5 s and none
-under 2.25 s.
+one station's bursts. armstrong on bench4 (2026-12-15, 105 sessions, the
+simulator's PTT log, so a gap is one station's unkey to its next key): bursts
+of 0.45 to 11.5 s (median 1.45 s); 578 gaps of 1.1 to 25 s, median 3.0 s, 380
+of them under 5 s, 11 under 2.5 s and 6 under 1.7 s.
 
-- At 750 ms (`ideal`, `modern`) the shortest gap is 3.4 release times, so
-  under 4 % of the cut is still held and each burst is levelled to its own
-  content.
-- At `legacy`'s 1700 ms about a quarter of the cut is still held after the
-  shortest gap, and its 5 s re-arm means two thirds of those bursts start
-  with no onset overshoot at all. Under that preset the release and the
-  re-arm time do shape the result.
+- At 750 ms (`ideal`, `modern`) the median gap is 4 release times, so under
+  2 % of the cut is still held and a burst is normally levelled to its own
+  content. After the shortest gap seen (1.1 s) about a quarter is still held.
+- At `legacy`'s 1700 ms about a sixth of the cut is still held after the
+  median gap and half after the shortest, and its 5 s re-arm means two
+  thirds of bursts start with no onset overshoot at all. Under that preset
+  the release and the re-arm time do shape the result.
 
 Levelling is not only "every mode at the set power". On a signal with rare
 high peaks the loop rides those peaks: the gain recovers between them, so

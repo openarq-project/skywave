@@ -350,12 +350,75 @@ def test_profile_loop_follows_the_simulators_rules(tmp_path):
     prof.write_text('[tx]\nalc_loop = "modern"\n')
     with pytest.raises(SystemExit) as e:
         _run(inp, out, "--profile", prof)
+    # ... and the message names what asked: the profile, not a flag nobody typed
+    assert "[tx] alc_loop" in str(e.value) and "--tx-chain rig" in str(e.value)
+    with pytest.raises(SystemExit) as e:
+        _run(inp, out, "--tx-alc-loop", "modern")
     assert "--tx-alc-loop" in str(e.value) and "--tx-chain rig" in str(e.value)
     # an explicit off switches a profile's loop off, and off leaves its knobs inert
     prof.write_text('[tx]\nchain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\n')
     assert "alc: off" in _run(inp, out, "--profile", prof, "--tx-alc-loop", "off")
     prof.write_text('[tx]\nchain = "rig"\nalc_loop = "off"\nalc_loop_drive_db = 6\n')
     assert "alc: off" in _run(inp, out, "--profile", prof)
+    # the loop's numbers with no loop named anywhere are the simulator's refusal
+    for chain in ('chain = "rig"\n', ''):
+        prof.write_text(f'[tx]\n{chain}alc_loop_drive_db = 6\n')
+        with pytest.raises(SystemExit) as e:
+            _run(inp, out, "--profile", prof)
+        assert "alc_loop_drive_db" in str(e.value) and "alc_loop" in str(e.value)
+    # every way a profile can say off is off (the simulator gets "off" from each)
+    for off in ('false', '"none"', '"0"', '""'):
+        prof.write_text(f'[tx]\nchain = "rig"\nalc_loop = {off}\nalc_loop_drive_db = 6\n')
+        assert "alc: off" in _run(inp, out, "--profile", prof), off
+    # an empty name is "not set" on either chain, as an empty SIM_ALC_LOOP is
+    assert "alc: off" in _run(inp, out, "--tx-chain", "rig", "--tx-alc-loop", "")
+    assert "tx_chain" not in _run(inp, out, "--tx-alc-loop", "")
+    # -0 is 0
+    assert "drive=+0dB" in _run(inp, out, "--tx-chain", "rig", "--tx-alc-loop", "modern,-0.0")
+
+
+@pytest.mark.parametrize("profile,sim_env,args", [
+    # the name is overridden, the profile's drive stays (the simulator applies a
+    # profile one knob at a time)
+    ('chain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\n',
+     {"SIM_ALC_LOOP": "legacy"}, ("--tx-alc-loop", "legacy")),
+    ('chain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\n',
+     {"SIM_ALC_LOOP": "modern"}, ("--tx-alc-loop", "modern")),
+    # a profile's off loop still supplies its numbers to a loop named over it
+    ('chain = "rig"\nalc_loop = "off"\nalc_loop_drive_db = 8\n',
+     {"SIM_ALC_LOOP": "legacy"}, ("--tx-alc-loop", "legacy")),
+    # a typed number replaces that number only
+    ('chain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\nalc_loop_level_db = -3\n'
+     'alc_loop_release_ms = 300\n',
+     {"SIM_ALC_LOOP": "legacy", "SIM_ALC_LOOP_DRIVE_DB": "4"}, ("--tx-alc-loop", "legacy,4")),
+    # the profile alone
+    ('chain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\nalc_loop_level_db = -3\n',
+     {}, ()),
+], ids=["name-over", "same-name", "over-off", "one-number", "profile-only"])
+def test_profile_loop_with_an_override_matches_the_simulator(tmp_path, profile, sim_env, args):
+    """A profile's loop plus an override on top: hfchan and channel_sim run the same
+    loop and transmit the same samples. (hfchan used to replace the profile's whole
+    loop with the typed flag, so the profile's drive was lost: seventh review.)"""
+    from test_tx_chain_order import load_shipped, tx_only_link, drive
+    from test_envelope_pa import band_noise
+    prof = tmp_path / "p.toml"
+    prof.write_text("[tx]\n" + profile)
+    x = np.zeros(8000 * 2)
+    x[3000:] = np.round(band_noise(8000, 300, 2700, 2.0, seed=4, rms=5000.0))[3000:]
+    x = x[:len(x) // 1024 * 1024]
+    inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
+    x.astype("<i2").tofile(inp)
+    _run(inp, outp, "--profile", prof, "--pa-rapp", "2,16000", "--gain", "2.0",
+         "--sigma", "0", "--ssbfilt", "0", "--quiet", *args)
+    got = np.fromfile(outp, dtype="<i2").astype(np.float64)
+    cs = load_shipped(SIM_PROFILE=str(prof), SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_LINK_DELAY_MS="0", **sim_env)
+    link = tx_only_link(cs)
+    assert link.pa.alc is not None
+    want = drive(link, cs, x)
+    assert np.max(np.abs(got)) > 8000
+    assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
 
 
 def test_profile_chain_typo_is_refused(tmp_path):

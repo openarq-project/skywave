@@ -183,17 +183,43 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   different powers.
 - **Reading the rows.** With the loop on, `pa_drive_db` reads the loop's threshold
   whatever the gain: -1.00 for `ideal`, up to -0.2 for `modern` where its onset
-  overshoot got through. For `legacy` it reads the onset, which can be several dB
-  above 0 (the PA limiting for the first milliseconds of a transmission), so use
-  `clip_frac` and `alc_cut_db` there. `alc_cut_db` is the mean gain the loop took
-  off while keyed: 0.00 means the drive never reached the threshold and the loop
-  did nothing.
+  overshoot got through. For `legacy` it reads the onset where one got through,
+  which can be above 0 (the PA limiting for the first milliseconds of a
+  transmission; +3.3 dB with armstrong at 7 dB of drive), so use `clip_frac` and
+  `alc_cut_db` there. `alc_cut_db` is the mean gain the loop took off while
+  keyed: 0.00 means the drive never reached the threshold and the loop did
+  nothing. Like every signal column, it is the data-heavy direction's. The other
+  station's figures are in its own statistics file (`<log>.npstats.11` / `.22`),
+  and that is where a station that never reached the threshold shows.
 - **It is not equal average power.** The loop holds the peak. On a waveform with
   rare high peaks it rides them, and the average power rises with the drive depth
   (about +1.8 dB at 3 dB of drive on synthetic Gaussian noise; channel-model doc,
   Section 6.2).
   Compare modems under the loop at one stated drive depth, and do not mix loop-on
   and loop-off rows in one comparison.
+
+**Measured with a real modem** (armstrong, bench4, 2026-12-15; five 4096-byte
+sessions per cell on a clean channel, in noise and on the `poor` fade; the harvest
+is `txchain-alc-2026-12-run` in the bakeoff reviews). One modem, a hard-limiting
+PA, short sessions: a first reading, not a characterisation.
+
+- **A fixed gain does not hold one peak.** With the loop off the sender's PA drive
+  read -2.27 dB on the clean channel and about -1.1 dB in noise, and the
+  acknowledging station -2.67 dB. One fading session of fifteen fell back to
+  modes the calibration ladder never elicits and peaked at -0.05 dB on both
+  stations, 0.95 dB over the target.
+- **Drive depth decides whether every station is levelled.** At 1.5 dB the
+  acknowledging station stayed under the threshold in 14 sessions of 15 (peak
+  -1.17 dB, no cut). At 3 dB and at 6 dB every station of every session sat on
+  the threshold. From the fixed-gain peaks, this modem needs at least 1.7 dB.
+- **Drive depth is average power.** Against the loop-off rows at the same
+  `TXGAIN` (clean / noise / fade): +1.45 / +0.94 / +1.45 dB at 1.5 dB of drive,
+  +2.21 / +1.21 / +2.23 dB at 3 dB, +2.61 / +1.43 / +2.63 dB at 6 dB. The mean
+  cut was 0.4 to 1.9 dB at 3 dB and 2.4 to 4.7 dB at 6 dB.
+- **And it moved outcomes on the marginal seeds.** With the seeds paired across
+  the arms, the sessions that reached a faster mode in noise, or avoided the
+  slow fallback on the fade, were the ones with more average power. Five short
+  sessions per cell show the direction, not the size.
 
 ## Scope: which modes it measures
 

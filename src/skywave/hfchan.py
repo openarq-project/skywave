@@ -55,10 +55,12 @@ real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
   --tx-alc DB[,MS] | modern | legacy   burst-onset ALC overshoot (rig_effects.AlcOvershoot)
   --tx-alc-loop NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]
                           ALC levelling loop inside the PA stage (rig_effects.AlcLoop,
-                          channel_sim's SIM_ALC_LOOP): NAME ideal | modern | legacy;
-                          DRIVE_DB of extra drive into it [3]; threshold LEVEL_DB
-                          relative to the PA ceiling [-1]. Not with --tx-alc: each
-                          preset carries its own onset overshoot
+                          channel_sim's SIM_ALC_LOOP): NAME off | ideal | modern |
+                          legacy; DRIVE_DB of extra drive into it [3]; threshold
+                          LEVEL_DB relative to the PA ceiling [-1]. Not beside a
+                          non-zero --tx-alc: each preset carries its own onset
+                          overshoot. Over a --profile, each field given replaces
+                          that field of the profile's loop and the rest stay
   --pa-rapp P[,VSAT]      now Rapp on the ENVELOPE (rig_effects.EnvelopePA)
   --clip C                now the PA's hard envelope limit at C (give one or the other;
                           neither = a hard limit at full scale, 32767)
@@ -252,7 +254,8 @@ def build_parser():
                    help="rig: burst-onset ALC overshoot ahead of the PA")
     p.add_argument("--tx-alc-loop", dest="alc_loop", default=None,
                    metavar="NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]",
-                   help="rig: ALC levelling loop (ideal, modern or legacy) in the PA stage")
+                   help="rig: ALC levelling loop (off, ideal, modern or legacy) in the "
+                        "PA stage")
     p.add_argument("--tx-sideband", dest="pa_sideband", default=None,
                    choices=("ssb", "fold"),
                    help="rig: PA audio output, wanted sideband only (ssb, default) "
@@ -325,6 +328,37 @@ def main(argv=None):
 
     def typed(flag, shortest):                 # argparse accepts unique abbreviations
         return any(len(k) >= len(shortest) and flag.startswith(k) for k in given)
+    # The ALC loop, one field at a time, as channel_sim takes it (a profile is
+    # applied there with setdefault per knob): the name is --tx-alc-loop's, else
+    # the profile's; each number is the flag's if the flag gives it, else the
+    # profile's, else the default. So --tx-alc-loop legacy over a profile with
+    # alc_loop_drive_db = 6 runs legacy at 6 dB, as SIM_ALC_LOOP=legacy over the
+    # same SIM_PROFILE does. From here on a.alc_loop is None or the whole
+    # "name,drive,level[,release]".
+    prof_nums = dict(getattr(a, "alc_loop_profile", None) or {})
+    loop_from_profile = ("alc_loop" in from_profile
+                         and not typed("--tx-alc-loop", "--tx-alc-"))
+    if a.alc_loop is not None:
+        parts = [v.strip() for v in str(a.alc_loop).split(",")]
+        head = parts[0].lower()
+        if head == "off":                      # said out loud: the numbers are inert
+            a.alc_loop, prof_nums = None, {}
+        elif head == "" and len(parts) == 1:   # not set, as an empty SIM_ALC_LOOP is
+            a.alc_loop = None
+        elif head != "":
+            merged = [head]
+            for n, (key, dflt) in enumerate((("alc_loop_drive_db", "3"),
+                                             ("alc_loop_level_db", "-1"),
+                                             ("alc_loop_release_ms", None)), start=1):
+                merged.append(parts[n] if len(parts) > n
+                              else repr(prof_nums[key]) if key in prof_nums else dflt)
+            if merged[-1] is None:
+                merged.pop()
+            a.alc_loop, prof_nums = ",".join(merged + parts[4:]), {}
+    if a.alc_loop is None and prof_nums:
+        sys.exit(f"hfchan: the profile's [tx] {', '.join(sorted(prof_nums))} only apply "
+                 "with a loop named — set [tx] alc_loop (ideal, modern, legacy, or off "
+                 "to leave them unused) or give --tx-alc-loop NAME")
     if a.tx_chain != "rig":
         # (--tx-alc is now also the start of --tx-alc-loop, so only the whole
         # flag counts as typed; argparse itself rejects the shorter forms as
@@ -332,10 +366,11 @@ def main(argv=None):
         if "alc" in from_profile and not typed("--tx-alc", "--tx-alc"):
             a.alc = None
         # A profile's ALC LOOP is not dropped: the loop exists only in the rig
-        # chain, channel_sim refuses it on the legacy one, and so does the check
-        # below. (An "off" loop asks for nothing and passes.)
-        if str(a.alc_loop or "off").split(",")[0].strip().lower() == "off":
-            a.alc_loop = None
+        # chain, channel_sim refuses it on the legacy one, and so does this.
+        if a.alc_loop is not None and loop_from_profile:
+            sys.exit("hfchan: the profile's [tx] alc_loop is part of the rig transmit "
+                     "chain — add --tx-chain rig (or [tx] chain = \"rig\"), or "
+                     "--tx-alc-loop off")
         if "tx_ssbfilt" in from_profile and not typed("--tx-ssbfilt", "--tx-ss"):
             a.tx_ssbfilt = None
     Fs = a.Fs
@@ -498,7 +533,7 @@ def main(argv=None):
             band = (f"{tx_ssb.band[0]:g}-{tx_ssb.band[1]:g}" if tx_ssb is not None
                     else "off")
             alc = (f"loop:{env_pa.alc_name}({env_pa.alc.describe()}),"
-                   f"drive=+{env_pa.alc_drive_db:g}dB" if env_pa.alc is not None
+                   f"drive=+{env_pa.alc_drive_db + 0.0:g}dB" if env_pa.alc is not None
                    else a.alc if alc_stage is not None else "off")
             print(f"hfchan: tx_chain: rig  tx_ssbfilt: {band}  alc: {alc}  "
                   f"pa: {env_pa.describe()}", file=sys.stderr)
@@ -544,9 +579,7 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
                  f"of --pa-rapp) must be in (0, 32767] (got {vsat:g}): the output "
                  "is int16 and full scale is the PEP reference")
     loop = None
-    if a.alc_loop is not None and str(a.alc_loop).split(",")[0].strip().lower() == "off":
-        a.alc_loop = None                    # an explicit off: no loop, its numbers inert
-    if a.alc_loop is not None:
+    if a.alc_loop is not None:               # main() resolved it: None, or a named loop
         want = "--tx-alc-loop wants NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]"
         if alc_stage is not None and alc_stage.amp != 0.0:
             sys.exit("hfchan: --tx-alc-loop carries its own burst-onset overshoot (the "
@@ -566,9 +599,9 @@ def _build_rig_tx(a, Fs, pa_p, pa_vsat, analytic=False):
         if not (0.0 <= drive_db <= 200.0 and -200.0 <= level_db <= 0.0
                 and (release_ms is None or 1.0 <= release_ms <= 1e7)):
             # written so that nan and inf fail every comparison
-            sys.exit(f"hfchan: --tx-alc-loop needs finite DRIVE_DB >= 0 (an ALC only cuts), "
-                     f"LEVEL_DB <= 0 (at or under the PA ceiling) and RELEASE_MS >= 1 "
-                     f"(got '{a.alc_loop}')")
+            sys.exit(f"hfchan: --tx-alc-loop needs DRIVE_DB in 0..200 (an ALC only cuts), "
+                     f"LEVEL_DB in -200..0 (at or under the PA ceiling) and RELEASE_MS in "
+                     f"1..1e+07 (got '{a.alc_loop}')")
         loop = alc_loop_from_preset(Fs, vsat, name, level_db, release_ms)
     pa = EnvelopePA(Fs, vsat, p, sideband=a.pa_sideband != "fold",
                     band=tx_ssb.band if tx_ssb is not None else None,

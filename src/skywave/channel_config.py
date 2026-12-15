@@ -99,6 +99,15 @@ class ChannelConfig:
             self.gain_a = self.gain
         if self.gain_b is None:
             self.gain_b = self.gain
+        # to_env() writes every field, and an EMPTY SIM_ALC_LOOP is "not set" to
+        # the simulator, which then refuses the drive and level written beside
+        # it. So no name is "off", said out loud; and no release is the preset's.
+        self.alc_loop = str(self.alc_loop or "off").strip().lower() or "off"
+        if self.alc_loop_release_ms is None:
+            self.alc_loop_release_ms = ""
+        elif isinstance(self.alc_loop_release_ms, (int, float)):
+            v = float(self.alc_loop_release_ms)
+            self.alc_loop_release_ms = str(int(v)) if v.is_integer() else str(v)
 
     # field -> the SIM_* env var it maps to (used by to_env and the drift-guard test).
     ENV = {
@@ -142,6 +151,14 @@ class ChannelConfig:
         def lo(k, d, fb):                              # lowercased enum, empty -> fb
             return (e.get(k, d).strip().lower() or fb)
 
+        def loopnum(k, d):          # channel_sim._alc_loop_num: inert under an explicit off
+            try:
+                return f(k, d)
+            except ValueError:
+                if s("SIM_ALC_LOOP").lower() == "off":
+                    return float(d)
+                raise
+
         seed = i("SEED", 1234)
         sigma = f("SIGMA", 0.0)
         gain = f("TXGAIN", 1.0)
@@ -152,8 +169,8 @@ class ChannelConfig:
             tx_chain=lo("SIM_TX_CHAIN", "legacy", "legacy"),
             alc_db=f("SIM_ALC_OVERSHOOT_DB", 0), alc_preset=lo("SIM_ALC_PRESET", "off", "off"),
             alc_loop=lo("SIM_ALC_LOOP", "off", "off"),
-            alc_loop_drive_db=f("SIM_ALC_LOOP_DRIVE_DB", 3),
-            alc_loop_level_db=f("SIM_ALC_LOOP_LEVEL_DB", -1),
+            alc_loop_drive_db=loopnum("SIM_ALC_LOOP_DRIVE_DB", 3),
+            alc_loop_level_db=loopnum("SIM_ALC_LOOP_LEVEL_DB", -1),
             alc_loop_release_ms=s("SIM_ALC_LOOP_RELEASE_MS"),
             rx_pad_db=f("SIM_RX_PAD_DB", -12), rx_agc_mode=lo("SIM_RX_AGC", "0", "0"),
             rig_bpf=lo("SIM_RIG_BPF", "data", "off"), rig_order=i("SIM_RIG_ORDER", 6),

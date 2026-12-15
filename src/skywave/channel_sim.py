@@ -545,14 +545,30 @@ if ALC_LOOP != "off" and ALC_LOOP not in ALC_LOOP_NAMES:
 # calibration, a spec cell or ChannelConfig.to_env() switches the loop off over
 # a profile or an environment that also carries them (the profile is applied
 # with setdefault, so a knob merely removed would come back).
-_ALC_LOOP_SET = ([] if os.environ.get("SIM_ALC_LOOP", "").strip().lower() == "off" else
+_ALC_LOOP_SAID_OFF = os.environ.get("SIM_ALC_LOOP", "").strip().lower() == "off"
+_ALC_LOOP_SET = ([] if _ALC_LOOP_SAID_OFF else
                  [k for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
                               "SIM_ALC_LOOP_RELEASE_MS")
                   if os.environ.get(k, "").strip()])
-ALC_LOOP_DRIVE_DB = float(os.environ.get("SIM_ALC_LOOP_DRIVE_DB", "3").strip() or "3")
-ALC_LOOP_LEVEL_DB = float(os.environ.get("SIM_ALC_LOOP_LEVEL_DB", "-1").strip() or "-1")
-_alc_loop_rel = os.environ.get("SIM_ALC_LOOP_RELEASE_MS", "").strip()
-ALC_LOOP_RELEASE_MS = float(_alc_loop_rel) if _alc_loop_rel else None
+
+
+def _alc_loop_num(v, default):
+    """One of the loop's numbers, from its environment string. Under an explicit
+    off it is inert, so a value that is not a number falls back to the default
+    there instead of stopping the run; anywhere else it is the ValueError every
+    other numeric knob gives."""
+    v = v.strip()
+    try:
+        return float(v) if v else default
+    except ValueError:
+        if _ALC_LOOP_SAID_OFF:
+            return default
+        raise
+
+
+ALC_LOOP_DRIVE_DB = _alc_loop_num(os.environ.get("SIM_ALC_LOOP_DRIVE_DB", ""), 3.0)
+ALC_LOOP_LEVEL_DB = _alc_loop_num(os.environ.get("SIM_ALC_LOOP_LEVEL_DB", ""), -1.0)
+ALC_LOOP_RELEASE_MS = _alc_loop_num(os.environ.get("SIM_ALC_LOOP_RELEASE_MS", ""), None)
 # Literature AGC presets: SIM_RX_AGC=1 keeps the legacy
 # 2/100 ms follower; =data -> 10/25 ms (MIL-STD-188-141C data service);
 # =voice -> 30/1000 ms (141C non-data — the mode MIL-STD-188-110B App C
@@ -2101,9 +2117,9 @@ def build_channel_effects():
             -200.0 <= ALC_LOOP_LEVEL_DB <= 0.0 and 0.0 <= ALC_LOOP_DRIVE_DB <= 200.0
             and (ALC_LOOP_RELEASE_MS is None or 1.0 <= ALC_LOOP_RELEASE_MS <= 1e7)):
         # written so that nan and inf fail every comparison and are refused here
-        print("channel_sim: SIM_ALC_LOOP needs a finite SIM_ALC_LOOP_LEVEL_DB <= 0 (the "
-              "threshold is at or under the PA ceiling), SIM_ALC_LOOP_DRIVE_DB >= 0 "
-              "(an ALC only cuts) and SIM_ALC_LOOP_RELEASE_MS >= 1 (got "
+        print("channel_sim: SIM_ALC_LOOP needs SIM_ALC_LOOP_LEVEL_DB in -200..0 (the "
+              "threshold is at or under the PA ceiling), SIM_ALC_LOOP_DRIVE_DB in 0..200 "
+              "(an ALC only cuts) and SIM_ALC_LOOP_RELEASE_MS in 1..1e+07 (got "
               f"{ALC_LOOP_LEVEL_DB:g}, {ALC_LOOP_DRIVE_DB:g}, "
               f"{'preset' if ALC_LOOP_RELEASE_MS is None else format(ALC_LOOP_RELEASE_MS, 'g')})",
               file=sys.stderr, flush=True)

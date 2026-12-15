@@ -258,8 +258,9 @@ class AlcLoop:
         never exceed the cut being applied (a burst 2 dB into the loop cannot
         overshoot by 7), and there is none without ALC action. Cut still held
         from the previous burst counts against it: the onset lets through only
-        as much as the new burst needs MORE cut than is held, so a louder
-        burst after a short gap still overshoots and a quieter one does not.
+        as much as the new burst needs MORE cut than is held once that cut
+        has decayed over the gap (so a burst a little quieter than the last
+        one can still overshoot), and never more than `overshoot_db`.
 
     Not modelled: the loop's AM/PM (the same gap as the PA's), and any gain
     change faster than the envelope. The gain is exact for any block size: the

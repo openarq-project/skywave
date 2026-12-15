@@ -146,6 +146,12 @@ def to_sim_env(prof):
     for (section, key), (name, cast) in _MAP.items():
         if section in prof and key in prof[section]:
             env[name] = _fmt(cast(prof[section][key]))
+    # `alc_loop = false` / "none" / "0" / "" is off, said out loud (an explicit
+    # off, so the loop's other keys beside it are inert): the raw string used to
+    # reach channel_sim as an unknown preset name while hfchan read it as off.
+    if "SIM_ALC_LOOP" in env:
+        name = env["SIM_ALC_LOOP"].strip().lower()
+        env["SIM_ALC_LOOP"] = "off" if name in _OFF else name
     noise = prof.get("noise", {})
     if "impulsive_vd_db" in noise:
         env["SIM_NOISE_VD"] = _fmt(float(noise["impulsive_vd_db"]))
@@ -200,16 +206,18 @@ def to_hfchan_defaults(prof):
     # harness-only fields they always were for hfchan.
     if "alc_db" in tx:
         d["alc"] = _fmt(float(tx["alc_db"]))
-    if str(tx.get("alc_loop", "off")).strip().lower() not in _OFF:
-        # --tx-alc-loop NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]; a later field
-        # needs the earlier ones, so they are filled with the simulator's defaults
-        parts = [str(tx["alc_loop"]).strip().lower()]
-        opt = [("alc_loop_drive_db", 3.0), ("alc_loop_level_db", -1.0),
-               ("alc_loop_release_ms", None)]
-        last = max((i for i, (k, _d) in enumerate(opt) if k in tx), default=-1)
-        for k, dflt in opt[:last + 1]:
-            parts.append(_fmt(float(tx[k])) if k in tx else _fmt(dflt))
-        d["alc_loop"] = ",".join(parts)
+    # The loop goes over one field at a time, as the simulator takes a profile
+    # (setdefault per knob): the name is the --tx-alc-loop default, and the
+    # numbers are kept apart so a typed --tx-alc-loop NAME replaces the name and
+    # still runs the profile's drive, level and release. Any way of saying off
+    # is "off" (explicit, so numbers beside it are inert).
+    if "alc_loop" in tx:
+        name = str(tx["alc_loop"]).strip().lower()
+        d["alc_loop"] = "off" if name in _OFF else name
+    nums = {k: float(tx[k]) for k in ("alc_loop_drive_db", "alc_loop_level_db",
+                                      "alc_loop_release_ms") if k in tx}
+    if nums:
+        d["alc_loop_profile"] = nums
     # Under rig the profile's rig passband is hfchan's TX filter too, as it is the
     # simulator's (hfchan's RX filter stays ch's fixed 300-2700 Hz --ssbfilt).
     if "rig_bpf" in rx:

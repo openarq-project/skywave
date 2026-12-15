@@ -434,9 +434,10 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
             print(f"  (SIM_ALC_LOOP={env['SIM_ALC_LOOP']} is turned off for the "
                   f"calibration run)", flush=True)
         # An explicit off also beats a SIM_PROFILE that sets the loop, and leaves
-        # the loop's other knobs inert wherever they come from.
-        if "SIM_ALC_LOOP" in env or rig:
-            env["SIM_ALC_LOOP"] = "off"
+        # the loop's other knobs inert wherever they come from. Said on either
+        # chain: the knobs alone, with no SIM_ALC_LOOP beside them, are refused
+        # by the simulator on the legacy chain as well.
+        env["SIM_ALC_LOOP"] = "off"
         print(f"measuring {modem} TX peak ({label}, payload={payload} B) ...", flush=True)
         kill = int(timeout) + kill_pad(cfg)
         sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],

@@ -340,7 +340,9 @@ envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
 - The threshold (`SIM_ALC_LOOP_LEVEL_DB`, default -1) is in dB relative to
   `SIM_PA_VSAT`, the same reference and default as the calibration target.
 - The audio drive into the loop (`SIM_ALC_LOOP_DRIVE_DB`, default 3) is
-  applied on top of the calibrated gain. The calibration itself always runs
+  applied on top of the calibrated gain. The default is provisional: it is
+  the smallest depth tested that levelled both stations of the one modem
+  measured (equal-PEP doc). The calibration itself always runs
   with the loop off, so one `rig` gain file serves cells with and without
   the loop (equal-PEP doc).
 - Release is exponential in dB and runs through silence, so a gap of a few
@@ -431,9 +433,11 @@ high-PAPR waveform puts on the channel, and it adds a slow gain wander of
 one to two dB. The last column is that wander plus the flattened peaks, as a
 fraction of the signal; most of it is slow enough for a receiver to track.
 A comparison between modems under the loop is therefore a comparison at one
-stated drive depth. Each row records the mean cut (`alc_cut_db`), and the
-statistics carry `alc_loop`, `alc_level_db`, `alc_drive_db`,
-`alc_cut_db_mean` and `alc_cut_db_max`.
+stated drive depth. Each row records the sending station's mean cut
+(`alc_cut_db`) and how far the least-driven station got over the threshold
+(`alc_min_drive_db`; zero or negative means that station was never levelled,
+and the runner warns). The statistics carry `alc_loop`, `alc_level_db`,
+`alc_drive_db`, `alc_cut_db_mean` and `alc_cut_db_max` for each station.
 
 ### 6.3 PA nonlinearity
 

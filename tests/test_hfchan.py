@@ -337,6 +337,30 @@ def test_profile_selects_the_rig_chain(tmp_path):
     assert "tx_chain: rig" in _run(inp, tmp_path / "o.raw", "--profile", prof)
 
 
+def test_the_loop_reports_its_cut_and_says_when_it_did_nothing(tmp_path):
+    """A signal that never reaches the loop's level passes at fixed gain. The
+    simulator's rows show that (alc_min_drive_db); hfchan says it on stderr."""
+    inp = tmp_path / "in.raw"
+    common = ("--tx-chain", "rig", "--tx-ssbfilt", "off", "--ssbfilt", 0,
+              "--tx-alc-loop", "ideal,3")
+    _tone(inp, amp=8000.0)                       # 11300 after the drive; level 29204
+    quiet = _run(inp, tmp_path / "q.raw", *common)
+    assert "never reached the ALC loop" in quiet
+    m = re.search(r"peak ([\d.]+) dB under", quiet)
+    # the steady tone is 8.25 dB under; the peak the loop saw includes the hard
+    # start of the tone, which the Hilbert envelope overshoots by most of a dB
+    assert m and 7.0 < float(m.group(1)) <= 8.26
+    _tone(inp, amp=30000.0)                      # 3.2 dB over the level
+    loud = _run(inp, tmp_path / "l.raw", *common)
+    assert "never reached the ALC loop" not in loud
+    m = re.search(r"alc loop cut: mean ([\d.]+) dB, max ([\d.]+) dB", loud)
+    # the steady tone sits 3.23 dB over the level; the maximum is the tone's hard start
+    assert m and 3.1 < float(m.group(1)) < 3.4 and float(m.group(1)) < float(m.group(2)) < 4.2
+    plain = _run(inp, tmp_path / "p.raw", "--tx-chain", "rig", "--tx-ssbfilt", "off",
+                 "--ssbfilt", 0)
+    assert "alc loop" not in plain
+
+
 def test_profile_loop_follows_the_simulators_rules(tmp_path):
     """The same profile must mean the same thing to hfchan and to channel_sim."""
     prof = tmp_path / "loop.toml"

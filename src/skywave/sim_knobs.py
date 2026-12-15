@@ -127,7 +127,7 @@ KNOBS = (
     ("SIM_ALC_LOOP", "Transmitter and rig", "value", "NAME",
      "rig chain: ALC levelling loop (ideal, modern, legacy); holds the peak at set power [off]"),
     ("SIM_ALC_LOOP_DRIVE_DB", "Transmitter and rig", "value", "DB",
-     "audio drive into the ALC loop, on top of the calibrated gain [3]"),
+     "audio drive into the ALC loop, on top of the calibrated gain [3, provisional: one modem]"),
     ("SIM_ALC_LOOP_LEVEL_DB", "Transmitter and rig", "value", "DB",
      "ALC loop threshold relative to SIM_PA_VSAT; the calibration target by default [-1]"),
     ("SIM_ALC_LOOP_RELEASE_MS", "Transmitter and rig", "value", "MS",

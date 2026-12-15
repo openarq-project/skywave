@@ -183,7 +183,11 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   calibration always runs with the loop off (it turns `SIM_ALC_LOOP` off for its
   own runs, and fails if the statistics say a loop ran anyway). The loop's drive is
   its own knob, `SIM_ALC_LOOP_DRIVE_DB` (default 3), applied on top of the
-  calibrated gain. A cell with the loop and a cell without it therefore use the
+  calibrated gain. That default is provisional (owner ruling 2026-12-15): it is
+  the smallest depth tested that levelled both stations of one modem, armstrong;
+  2, 2.5 and 4 dB and the other modems are not measured yet. State the depth in a
+  spec whose result depends on it, and read `alc_min_drive_db` (below) to see
+  whether it was enough. A cell with the loop and a cell without it therefore use the
   same `TXGAIN`. The loop's threshold (`SIM_ALC_LOOP_LEVEL_DB`) defaults to -1,
   which is the default calibration target; after a calibration with another
   target, set it to that target, or loop-on and loop-off cells will peak at
@@ -195,9 +199,19 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   transmission; +3.3 dB with armstrong at 7 dB of drive), so use `clip_frac` and
   `alc_cut_db` there. `alc_cut_db` is the mean gain the loop took off while
   keyed: 0.00 means the drive never reached the threshold and the loop did
-  nothing. Like every signal column, it is the data-heavy direction's. The other
-  station's figures are in its own statistics file (`<log>.npstats.11` / `.22`),
-  and that is where a station that never reached the threshold shows.
+  nothing. Like every signal column, it is the data-heavy direction's.
+- **Was every station levelled?** `alc_min_drive_db` answers for both directions.
+  For each station that keyed it takes the deepest cut the loop made, or, if the
+  loop never cut, that station's peak against the threshold; the column is the
+  smaller of the two. Positive means every station's peaks were levelled, by at
+  least that much. Zero or negative means a station stayed that far under the
+  threshold and ran at fixed gain, so the two directions were not levelled alike
+  and the cell's drive depth is too small for that station's waveform. The runner
+  prints a WARNING naming the station's statistics file (`<log>.npstats.11` /
+  `.22`) when that happens, and `hfchan` prints the same finding with its
+  statistics. The figure comes from single largest samples, so read a value
+  within a few tenths of 0 as marginal. With `legacy`, a positive value beside
+  a zero cut means the only excursions fell inside the onset allowance.
 - **It is not equal average power.** The loop holds the peak. On a waveform with
   rare high peaks it rides them, and the average power rises with the drive depth
   (about +1.8 dB at 3 dB of drive on synthetic Gaussian noise; channel-model doc,
@@ -220,6 +234,10 @@ PA, short sessions: a first reading, not a characterisation.
   acknowledging station stayed under the threshold in 14 sessions of 15 (peak
   -1.17 dB, no cut). At 3 dB and at 6 dB every station of every session sat on
   the threshold. From the fixed-gain peaks, this modem needs at least 1.7 dB.
+  The rows of that run could not show it, because they carry the sender's
+  figures only; `alc_min_drive_db` was added for that. Computed from the run's
+  statistics files it reads -0.17 in those 14 sessions, +1.33 at 3 dB and +4.33
+  at 6 dB.
 - **Drive depth is average power.** Against the loop-off rows at the same
   `TXGAIN` (clean / noise / fade): +1.45 / +0.94 / +1.45 dB at 1.5 dB of drive,
   +2.21 / +1.21 / +2.23 dB at 3 dB, +2.61 / +1.43 / +2.63 dB at 6 dB. The mean

@@ -197,6 +197,21 @@ integer -- record the change in the changelog below.
         `pa_drive_db` reads the loop's threshold (plus any onset overshoot)
         whatever `txgain` is, so this column, not that one, shows the drive.
     Append = no bump.
+  results-schema/1 + alc_min_drive_db (2026-12-15): one trailing column --
+      * `alc_min_drive_db` -- with the ALC levelling loop on, how far the drive
+        got over the loop's level at the least-driven station, in dB. Read from
+        BOTH directions' statistics, unlike every other signal column: for each
+        station that keyed, the deepest cut the loop made (`alc_cut_db_max`) or,
+        if it never cut, that station's envelope peak against the loop's level;
+        the column is the smaller of the two. Positive = every station's peaks
+        were levelled, by at least this much. 0.00 or negative = a station
+        stayed that far under the level and ran at fixed gain: the cell's drive
+        depth (SIM_ALC_LOOP_DRIVE_DB) is too small for that station's waveform,
+        and the two directions were not levelled alike. (A positive value with
+        no cut can only come from a preset's onset allowance.) "" = no loop, or
+        no station with statistics keyed. The figure is from single largest
+        samples, so within a few tenths of 0 read it as marginal.
+    Append = no bump.
 """
 import csv
 import json
@@ -225,6 +240,7 @@ COLUMNS = [
     "pa_in_dbfs", "clip_frac",
     "pa_drive_db",
     "alc_cut_db",
+    "alc_min_drive_db",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -253,6 +269,7 @@ COLUMN_TYPES = {
     "pa_in_dbfs": float, "clip_frac": float,
     "pa_drive_db": float,
     "alc_cut_db": float,
+    "alc_min_drive_db": float,
 }
 
 

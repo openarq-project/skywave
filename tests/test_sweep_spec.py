@@ -886,6 +886,38 @@ def test_run_cell_says_when_the_sim_ran_another_chain(tmp_path, monkeypatch, cap
     assert "mis-driven" not in capsys.readouterr().out
 
 
+def test_run_cell_says_when_a_station_never_reached_the_alc_loop(tmp_path, monkeypatch,
+                                                                 capsys):
+    """The row's alc_cut_db is one station's. The other can sit under the loop's
+    level and run at fixed gain: the row carries how far it got, and the run says so."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    base = {"n": 1000, "act_rms": 5000.0, "robust_peak": 20000, "tx_chain": "rig",
+            "pa_vsat": 32767.0, "alc_loop": "ideal(level@29204,rel=750ms)",
+            "alc_level_db": -1.0, "alc_drive_db": 1.5}
+    pre = tmp_path / "spec_loopback_s0_off_p512_r0.npstats"
+    (tmp_path / (pre.name + ".11")).write_text(json.dumps(dict(
+        base, duty=0.5, pa_in_robust_peak=29203, alc_cut_db_mean=0.611,
+        alc_cut_db_max=1.479)))
+    other = tmp_path / (pre.name + ".22")
+    other.write_text(json.dumps(dict(
+        base, duty=0.08, pa_in_robust_peak=28641, alc_cut_db_mean=0.0,
+        alc_cut_db_max=0.0)))
+    cell = {"sigma": 0, "payload": 512, "timeout": 60, "env": {"SIM_TX_CHAIN": "rig"}}
+    row = _scripted_cell(tmp_path, monkeypatch, cell)
+    assert row["alc_cut_db"] == 0.61 and row["alc_min_drive_db"] == -0.17
+    out = capsys.readouterr().out
+    assert "never reached the ALC loop" in out and ".22" in out
+    other.write_text(json.dumps(dict(
+        base, duty=0.08, pa_in_robust_peak=29204, alc_cut_db_mean=0.4,
+        alc_cut_db_max=1.33)))
+    row = _scripted_cell(tmp_path, monkeypatch, cell)
+    assert row["alc_min_drive_db"] == 1.33
+    assert "never reached the ALC loop" not in capsys.readouterr().out
+
+
 def test_rig_cells_cannot_be_appended_to_a_corpus_without_tx_chain(tmp_path):
     out = tmp_path / "c.csv"
     old = [c for c in COLUMNS if c != "tx_chain"]

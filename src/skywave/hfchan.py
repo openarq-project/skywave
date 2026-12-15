@@ -56,8 +56,10 @@ real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
   --tx-alc-loop NAME[,DRIVE_DB[,LEVEL_DB[,RELEASE_MS]]]
                           ALC levelling loop inside the PA stage (rig_effects.AlcLoop,
                           channel_sim's SIM_ALC_LOOP): NAME off | ideal | modern |
-                          legacy; DRIVE_DB of extra drive into it [3]; threshold
-                          LEVEL_DB relative to the PA ceiling [-1]. Not beside a
+                          legacy; DRIVE_DB of extra drive into it [3, provisional:
+                          measured with one modem]; threshold LEVEL_DB relative to
+                          the PA ceiling [-1]. A signal that never reaches the level
+                          passes at fixed gain, and the stats say so. Not beside a
                           non-zero --tx-alc: each preset carries its own onset
                           overshoot. Over a --profile, each field given replaces
                           that field of the profile's loop and the rest stay
@@ -444,6 +446,7 @@ def main(argv=None):
     peak = 0.0
     nclipped = 0
     noutclipped = 0
+    alc_in_peak = 0.0          # rig: envelope peak going into the ALC loop
 
     bytes_per = 2
     while True:
@@ -465,6 +468,8 @@ def main(argv=None):
             if env_pa.alc is not None:
                 w = w * env_pa.alc_drive              # the drive into the ALC loop
             w = env_pa.process(w)
+            if env_pa.alc is not None and env_pa.blk_alc_in_peak > alc_in_peak:
+                alc_in_peak = env_pa.blk_alc_in_peak
             nclipped = env_pa.nover
         elif pa_p is not None:                         # Rapp soft-PA (channel_sim formula)
             ax = np.abs(w) / pa_vsat
@@ -537,6 +542,24 @@ def main(argv=None):
                    else a.alc if alc_stage is not None else "off")
             print(f"hfchan: tx_chain: rig  tx_ssbfilt: {band}  alc: {alc}  "
                   f"pa: {env_pa.describe()}", file=sys.stderr)
+            if env_pa.alc is not None:
+                # What the loop did. A signal that never reaches the level passes
+                # at fixed gain: the simulator's rows show that as
+                # alc_min_drive_db <= 0, and here it is said outright.
+                lp = env_pa.alc
+                if lp.cut_db_max > 0 or alc_in_peak <= 0:
+                    print(f"hfchan: alc loop cut: mean {lp.cut_db_mean:.2f} dB, "
+                          f"max {lp.cut_db_max:.2f} dB", file=sys.stderr)
+                elif alc_in_peak < lp.level:
+                    print(f"hfchan: alc loop cut: none. The signal never reached the "
+                          f"ALC loop's level (peak "
+                          f"{20.0 * np.log10(lp.level / alc_in_peak):.2f} dB under it): "
+                          f"it passed at fixed gain; raise DRIVE_DB to level it",
+                          file=sys.stderr)
+                else:
+                    print(f"hfchan: alc loop cut: none. The signal went over the "
+                          f"level only inside the preset's onset allowance",
+                          file=sys.stderr)
     return 0
 
 

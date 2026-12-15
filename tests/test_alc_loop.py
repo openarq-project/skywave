@@ -586,6 +586,73 @@ def test_row_carries_the_mean_cut():
     assert d["alc_cut_db"] == 2.35 and d["pa_drive_db"] == -1.0
 
 
+def _loop_stats(cut_max, peak, level_db=-1.0, n=4360192, duty=0.5, **more):
+    return dict({"tx_chain": "rig", "n": n, "duty": duty, "pa_vsat": 32767.0,
+                 "pa_in_robust_peak": peak, "alc_loop": "ideal(level@29204,rel=750ms)",
+                 "alc_level_db": level_db, "alc_drive_db": 1.5,
+                 "alc_cut_db_mean": cut_max / 3.0, "alc_cut_db_max": cut_max}, **more)
+
+
+def test_row_says_how_far_the_least_driven_station_got():
+    """alc_cut_db is the data-heavy direction's. A station that never reaches the
+    loop's level runs at fixed gain, and only the other statistics file showed it
+    (bench4, 2026-12-15: the acknowledging station at 1.5 dB of drive)."""
+    col = sweep_runner.alc_reach_col
+    assert COLUMNS[-1] == "alc_min_drive_db"
+    data, ack = _loop_stats(1.479, 29203), _loop_stats(0.0, 28641, duty=0.08)
+    # the bench pair: the sender is cut 1.48 dB at its peaks, the other station's
+    # peak stays 0.17 dB under the level and the loop never touches it
+    assert col([(".11", data), (".22", ack)]) == {"alc_min_drive_db": -0.17}
+    assert col([(".22", ack), (".11", data)]) == {"alc_min_drive_db": -0.17}
+    # both levelled: the smaller of the two deepest cuts
+    assert col([(".11", _loop_stats(4.2, 29204)),
+                (".22", _loop_stats(1.33, 29204))]) == {"alc_min_drive_db": 1.33}
+    # no loop, or no statistics at all: blank
+    plain = {"tx_chain": "rig", "n": 1000, "duty": 0.5, "pa_in_robust_peak": 29204}
+    assert col([(".11", plain), (".22", plain)]) == {"alc_min_drive_db": ""}
+    assert col([]) == {"alc_min_drive_db": ""}
+    # one file missing: the other one answers
+    assert col([(".11", data)]) == {"alc_min_drive_db": 1.48}
+    # a station that never keyed (a failed connect) is not an unlevelled station
+    silent = _loop_stats(0.0, 0, duty=0.0)
+    assert col([(".11", data), (".22", silent)]) == {"alc_min_drive_db": 1.48}
+    assert col([(".11", silent), (".22", silent)]) == {"alc_min_drive_db": ""}
+    # the level is the cell's own, relative to the ceiling the cell ran
+    low = _loop_stats(0.0, 10000, level_db=-6.0, pa_vsat=20000.0)
+    assert col([(".11", low)]) == {"alc_min_drive_db": round(
+        20 * np.log10(10000 / (20000.0 * 10 ** (-6.0 / 20))), 2)}
+    # no "-0.0" in a results file
+    assert str(col([(".11", _loop_stats(0.0, 29203))])["alc_min_drive_db"]) == "0.0"
+
+
+def test_a_peak_inside_the_onset_allowance_counts_as_reaching_the_level():
+    """The legacy preset lets the first milliseconds through above the level. A
+    station whose only excursions fall inside that allowance is never cut, but it
+    did reach the level: the column reads how far over, not a shortfall."""
+    onset = _loop_stats(0.0, 32767)
+    assert sweep_runner.alc_reach_col([(".11", onset)]) == {"alc_min_drive_db": 1.0}
+
+
+def test_both_statistics_files_are_read(tmp_path):
+    pre = str(tmp_path / "cell.npstats")
+    assert sweep_runner.read_np_stats_both(pre) == []
+    json.dump(_loop_stats(0.0, 28641), open(pre + ".22", "w"))
+    assert [s for s, _ in sweep_runner.read_np_stats_both(pre)] == [".22"]
+    json.dump(_loop_stats(1.479, 29203), open(pre + ".11", "w"))
+    open(pre + ".22", "w").write("{not json")
+    assert [s for s, _ in sweep_runner.read_np_stats_both(pre)] == [".11"]
+
+
+def test_the_unlevelled_station_is_named():
+    data, ack = _loop_stats(1.479, 29203), _loop_stats(0.0, 28641, duty=0.08)
+    msg = sweep_runner.alc_unlevelled_warning([(".11", data), (".22", ack)])
+    assert ".22" in msg and "0.17 dB under" in msg and "SIM_ALC_LOOP_DRIVE_DB=1.5" in msg
+    assert ".11" not in msg
+    assert sweep_runner.alc_unlevelled_warning(
+        [(".11", data), (".22", _loop_stats(1.33, 29204))]) == ""
+    assert sweep_runner.alc_unlevelled_warning([]) == ""
+
+
 def _fake_ladder(monkeypatch, tmp_path, stats, seen_env):
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path / "logs"))

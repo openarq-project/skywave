@@ -738,7 +738,7 @@ def test_rig_on_two_threads_is_the_same_signal_as_on_one(name):
 def test_rig_half_duplex_runs_on_two_threads(tmp_path):
     """Half duplex (keyed by VOX) on the threaded path: the
     delivery gate reads the other direction's key state, so the output is not
-    one fixed signal, but both directions must run to the end, deliver something
+    one fixed signal, but both directions must run to the end, deliver signal
     in each direction and write statistics that name the chain."""
     cs = load_shipped(SIM_TX_CHAIN="rig", SIGMA="300", TXGAIN="1.3",
                       SIM_HALF_DUPLEX="1", SIM_PTT="0", SIM_ALC_LOOP="modern",
@@ -749,6 +749,9 @@ def test_rig_half_duplex_runs_on_two_threads(tmp_path):
             for k, x in enumerate(burst_blocks(cs, n, 42, on=(1, 0)))]
     outs, ab, ba = _threaded_pair_outputs(cs, a_in, b_in, stats=str(tmp_path / "np"))
     assert [len(v) for v in outs.values()] == [n, n]
+    # each direction delivered signal, not only the noise floor (sigma 300)
+    for name, got in outs.items():
+        assert max(int(np.max(np.abs(g.astype(np.int64)))) for g in got) > 3000, name
     for link, sfx in ((ab, ".11"), (ba, ".22")):
         st = json.loads((tmp_path / ("np" + sfx)).read_text())
         assert st["tx_chain"] == "rig" and st["alc_loop"].startswith("modern")

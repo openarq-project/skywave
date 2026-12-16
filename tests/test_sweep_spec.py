@@ -1319,7 +1319,10 @@ def _calibration_with_rcs(monkeypatch, tmp_path, stats, rcs, seen_env=None):
         if argv and argv[0] == "timeout":
             if seen_env is not None:
                 seen_env.append(dict(env))
-            p.returncode = rcs.get(env["SIGMA"], 0)
+            rc = rcs.get(env["SIGMA"], 0)
+            if isinstance(rc, list):         # one exit code per attempt at this condition
+                rc = rc.pop(0) if len(rc) > 1 else rc[0]
+            p.returncode = rc
         return p
     monkeypatch.setattr(sweep_runner.sp, "run", fake_run)
 
@@ -1328,8 +1331,8 @@ _RIG_LIVE = {"tx_chain": "rig", "robust_peak": 20000, "pa_in_robust_peak": 20000
              "pa_vsat": 32767.0, "duty": 0.4}
 
 
-@pytest.mark.parametrize("rc,why", [(1, "did not connect"), (3, "refused to run"),
-                                    (124, "was killed")])
+@pytest.mark.parametrize("rc,why", [(1, "did not connect or failed"),
+                                    (3, "refused to run"), (124, "was killed")])
 def test_a_rig_ladder_rung_that_never_connected_writes_no_gain(tmp_path, monkeypatch,
                                                               capsys, rc, why):
     monkeypatch.setenv("SIM_TX_CHAIN", "rig")
@@ -1380,4 +1383,44 @@ def test_calibration_tells_the_adapter_when_the_hard_kill_falls(tmp_path, monkey
     t0 = time.time()
     assert sweep_runner.calibrate_pep("loopback", payload=1500, timeout=120) == 0
     kill_at = float(seen[0]["SKYW_KILL_AT"])
-    assert t0 + 150 - 1 <= kill_at <= time.time() + 150      # 120 s + loopback's 30 s pad
+    # 120 s + loopback's 30 s pad; the value is written to the millisecond
+    assert t0 + 150 - 0.001 <= kill_at <= time.time() + 150 + 0.001
+
+
+def test_a_ladder_rung_that_fails_to_connect_is_tried_once_more(tmp_path, monkeypatch,
+                                                              capsys):
+    """run_cell gives a connect failure a second attempt (a real-time modem misses
+    one now and then); a calibration rung had none, and under rig one miss fails
+    the whole ladder after it has run. Exit 1 is retried once; nothing else is."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    seen = []
+    _calibration_with_rcs(monkeypatch, tmp_path, {".11": _RIG_LIVE},
+                          {"7000": [1, 0], "4000": 2}, seen_env=seen)
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    assert [e["SIGMA"] for e in seen] == ["0", "7000", "7000", "4000"]
+    rec = json.loads((tmp_path / "results" / "loopback_txgain.rig.json").read_text())
+    assert [(r["rc"], r["attempts"]) for r in rec["runs"]] == [(0, 1), (0, 2), (2, 1)]
+    assert "retrying once" in capsys.readouterr().out
+    # two misses are a failure, and a refusal or a kill is not retried
+    for rcs, n_runs in (({"7000": [1, 1]}, 4), ({"7000": 3}, 3), ({"7000": 124}, 3)):
+        seen.clear()
+        _calibration_with_rcs(monkeypatch, tmp_path, {".11": _RIG_LIVE}, rcs,
+                              seen_env=seen)
+        (tmp_path / "results" / "loopback_txgain.rig.txt").unlink(missing_ok=True)
+        assert sweep_runner.calibrate_pep(
+            "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+        assert len(seen) == n_runs
+        assert not (tmp_path / "results" / "loopback_txgain.rig.txt").exists()
+
+
+def test_a_refused_rig_ladder_says_refused_not_no_peak(tmp_path, monkeypatch, capsys):
+    """Every rung refused (a kill budget too short): nothing was measured, and the
+    message must name the refusal, not ask whether the modem transmitted."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _calibration_with_rcs(monkeypatch, tmp_path, {},
+                          {"0": 3, "7000": 3, "4000": 3})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    out = capsys.readouterr().out
+    assert "refused to run (rc=3)" in out and "did it connect and transmit" not in out

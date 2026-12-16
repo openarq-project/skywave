@@ -396,10 +396,13 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         measures, prints the gain it would give, writes nothing and returns 2.
       * Every condition must leave statistics, or nothing is written: a rung
         that measured nothing is a hole in the coverage the ladder exists for.
-        So is a rung where the modem never connected, refused to run or was
-        killed (adapter exit other than 0 or 2): its statistics hold connect
-        frames at most. The record lists each run's exit code. (Legacy keeps
-        writing in that case and prints a WARNING.)
+        So is a rung where the modem never connected, failed, refused to run
+        or was killed (adapter exit other than 0 or 2): whatever it sent, it
+        is not known to have reached the modes the rung is there for. The
+        record lists each run's exit code and attempts. (Legacy keeps writing
+        in that case and prints a WARNING.) Not caught: exit 2 covers a link
+        that dropped just after connecting, with little or no data sent.
+      * On either chain a rung that exits 1 is run once more.
       * The target is dB below the PA ceiling the sim reports (SIM_PA_VSAT), not
         below the cable's full scale, and a record of every measurement goes to
         txgain_record_path(): which condition set the gain, and the gain the
@@ -424,11 +427,6 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         watt = cond.get("watterson", "off")
         label = f"sigma={sigma} fade={watt}"
         stats = os.path.join(LOGDIR, f"calib_{modem}_{i}")
-        for sfx in (".11", ".22"):                 # never read a previous run's peak
-            try:
-                os.remove(stats + sfx)
-            except OSError:
-                pass
         env = dict(os.environ, SIGMA=str(sigma), TXGAIN="1.0", NP_STATS=stats,
                    SIM_WATTERSON=watt)
         env.setdefault("SIM_HALF_DUPLEX", "1")
@@ -452,19 +450,34 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         env["SIM_ALC_LOOP"] = "off"
         print(f"measuring {modem} TX peak ({label}, payload={payload} B) ...", flush=True)
         kill = int(timeout) + kill_pad(cfg)
-        # The hard kill's wall instant, as run_cell gives it: an adapter with a
-        # widened connect window checks its budget against it and refuses (exit
-        # 3) when the kill could cut a slow connect and a full transfer short.
-        env["SKYW_KILL_AT"] = f"{time.time() + kill:.3f}"
-        done = sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
-                      cwd=BENCH_ROOT, env=skywave.child_env(env))
         # The adapter's exit: 0 = delivered, 2 = connected and ran out of time
-        # (the modes were still sent), 1 = never connected, 3 = refused to run
-        # (a pin or kill-budget gate); anything else is the hard kill or a crash.
-        # The simulator writes statistics every 2 s, so every one of these leaves
-        # a file: statistics alone do not say the rung reached its modes.
-        rc = getattr(done, "returncode", 0)
-        runs.append({"condition": label, "rc": rc})
+        # (the modes were still sent), 1 = never connected, or failed with an
+        # uncaught error, 3 = refused to run (a pin or kill-budget gate);
+        # anything else is the hard kill or a crash. The simulator writes
+        # statistics every 2 s, so every one of these leaves a file: statistics
+        # alone do not say the rung reached its modes.
+        # An exit of 1 gets one more attempt, as run_cell gives a connect
+        # failure (a real-time modem misses a connect now and then).
+        for attempt in (1, 2):
+            for sfx in (".11", ".22"):             # never read a previous run's peak
+                try:
+                    os.remove(stats + sfx)
+                except OSError:
+                    pass
+            # The hard kill's wall instant, as run_cell gives it: an adapter with
+            # a widened connect window checks its budget against it and refuses
+            # (exit 3) when the kill could cut a slow connect and a full
+            # transfer short.
+            env["SKYW_KILL_AT"] = f"{time.time() + kill:.3f}"
+            done = sp.run(["timeout", str(kill), *adapter_argv(cfg, payload, timeout)],
+                          cwd=BENCH_ROOT, env=skywave.child_env(env))
+            rc = getattr(done, "returncode", 0)
+            if rc != 1 or attempt == 2:
+                break
+            print(f"  [{label}] the modem {calib_rc_meaning(rc)} (rc={rc}); "
+                  f"retrying once", flush=True)
+            between_cell_cleanup()
+        runs.append({"condition": label, "rc": rc, "attempts": attempt})
         if rc not in (0, 2) and not rig:
             print(f"  WARNING: [{label}] the modem {calib_rc_meaning(rc)} (rc={rc}); "
                   f"what it sent before that is all this condition measures", flush=True)
@@ -478,9 +491,9 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
             levelled = levelled or "alc_loop" in d
             rp = calib_peak(d)
             if calib_silent(d):
-                print(f"  [{label}] {sfx}: silent (keyed {float(d['duty'] or 0):.1e} of "
-                      f"the run, under {CALIB_MIN_DUTY:g}): its peak {rp:.0f} is not a "
-                      f"transmission and is not used", flush=True)
+                print(f"  [{label}] {sfx}: silent (active for {float(d['duty'] or 0):.2e} "
+                      f"of the run, under {CALIB_MIN_DUTY:g}): its peak {rp:.0f} is not "
+                      f"a transmission and is not used", flush=True)
                 continue
             print(f"  [{label}] {sfx}: "
                   f"{'pa_in_peak' if 'pa_in_robust_peak' in d else 'robust_peak'}={rp:.0f} "
@@ -502,6 +515,15 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
             empty.append(label)
         if len(conds) > 1:
             between_cell_cleanup()                 # clear the rig between conditions
+    unconnected = [r for r in runs if r["rc"] not in (0, 2)]
+    if rig and unconnected:
+        print("FAIL: " + "; ".join(f"in [{r['condition']}] the modem "
+                                   f"{calib_rc_meaning(r['rc'])} (rc={r['rc']})"
+                                   for r in unconnected)
+              + f" -- under tx_chain={want} the gain is only as good as the modes the "
+              f"ladder reached, and a run that did not connect and carry data to "
+              f"its end did not reach them (check {LOGDIR})", flush=True)
+        return 1
     if peak <= 0:
         print(f"FAIL: no TX peak measured for {modem} -- did it connect and transmit? "
               f"(check {LOGDIR})", flush=True)
@@ -520,15 +542,6 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
               "environment or passes the knob on the sim's command line can do "
               "that). A peak taken after a levelling loop does not scale with the "
               "gain, so it cannot set one -- not writing", flush=True)
-        return 1
-    unconnected = [r for r in runs if r["rc"] not in (0, 2)]
-    if rig and unconnected:
-        print("FAIL: " + "; ".join(f"in [{r['condition']}] the modem "
-                                   f"{calib_rc_meaning(r['rc'])} (rc={r['rc']})"
-                                   for r in unconnected)
-              + f" -- under tx_chain={want} the gain is only as good as the modes the "
-              f"ladder reached, and a run that never carried data reached only the "
-              f"connect frames' (check {LOGDIR})", flush=True)
         return 1
     if rig and empty:
         print(f"FAIL: no TX statistics from {', '.join(f'[{c}]' for c in empty)} -- "
@@ -1027,7 +1040,8 @@ def alc_unlevelled_warning(both):
     return "; ".join(out)
 
 
-# A direction keyed for less than this fraction of a calibration run did not
+# A direction active (samples above the simulator's activity threshold, the
+# statistics' `duty`) for less than this fraction of a calibration run did not
 # transmit. On the ALSA path it still reports a peak: the loopback's cold-start
 # transient, which `robust_peak` falls back to when nothing follows it (up to full
 # scale, duty near 1e-6). A VARA with no display gave a gain of 0.8912 that way.
@@ -1038,8 +1052,10 @@ CALIB_MIN_DUTY = 1e-3
 
 def calib_rc_meaning(rc):
     """What an adapter's exit code says about a calibration run that did not
-    carry data (modem_adapter.run: 1 = no connect, 3 = a gate refused)."""
-    return {1: "did not connect", 3: "refused to run"}.get(
+    end as a connected transfer (modem_adapter.run: 1 = no connect, and also
+    Python's exit for any uncaught error, before or after the connect; 3 = a
+    gate refused; 124 and the like = the hard kill, wherever the run was)."""
+    return {1: "did not connect or failed", 3: "refused to run"}.get(
         rc, "was killed or crashed")
 
 

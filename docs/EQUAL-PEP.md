@@ -42,9 +42,12 @@ dB.
 
 A station that never transmitted is not measured. When nothing follows the
 cold-start transient the statistics have no other peak to report, so a silent
-direction reads as a peak near full scale at a duty near 1e-6. A direction keyed
-for less than 0.1 % of the run is printed as `silent` and left out, and a run in
-which neither station transmitted fails instead of writing a gain. (A VARA that
+direction reads as a peak near full scale at a duty near 1e-6. A direction active
+for less than 0.1 % of the run (the statistics' `duty`: samples above the
+simulator's activity threshold) is printed as `silent` and left out. A
+calibration in which no station transmitted in any condition fails instead of
+writing a gain; under `rig` so does one with any such condition (below), while
+a legacy ladder drops that condition and uses the others. (A VARA that
 never started, for want of a display, produced a gain of 0.8912 this way on
 three bench runs before the campaign wrapper began checking for it; a
 calibration run directly through `skywave-sweep` had no check until 2026-12-16.)
@@ -136,8 +139,11 @@ seconds, so a run that only sent connect frames, was refused by a pin or
 kill-budget gate, or was killed, still leaves a file. A `rig` ladder condition
 whose adapter exits with anything but 0 (delivered) or 2 (connected, ran out of
 time) fails the calibration, and the message names the condition and the exit
-code. The record lists every run's exit code (`runs`). Legacy keeps writing and
-prints a WARNING. A calibration run also gets the hard-kill time (`SKYW_KILL_AT`)
+code. The record lists every run's exit code and attempts (`runs`). Legacy keeps
+writing and prints a WARNING. On either chain a run that exits 1 (no connect) is
+tried once more first, as a cell's connect failure is. Exit 1 is also what an
+adapter returns for an uncaught error, and exit 2 also covers a link that
+dropped just after connecting: the rule does not tell those apart. A calibration run also gets the hard-kill time (`SKYW_KILL_AT`)
 as a cell does, so an adapter with a widened connect window refuses a kill
 budget that is too short instead of being cut mid-transfer: set
 `SKYW_KILL_PAD_EXTRA` for a calibration as for the cells.
@@ -228,7 +234,7 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   keyed: 0.00 means the drive never reached the threshold and the loop did
   nothing. Like every signal column, it is the data-heavy direction's.
 - **Was every station levelled?** `alc_min_drive_db` answers for both directions.
-  For each station that keyed (active for at least 0.1 % of the cell, the
+  For each station that transmitted (active for at least 0.1 % of the cell, the
   calibration's own floor) it takes the deepest cut the loop made, or, if the
   loop never cut, that station's peak against the threshold; the column is the
   smaller of the two. Positive means the loop cut every station, the least of

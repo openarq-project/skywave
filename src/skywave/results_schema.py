@@ -218,6 +218,24 @@ integer -- record the change in the changelog below.
         0.0005 dB is recorded as none: read anything within a few tenths of 0
         as marginal.
     Append = no bump.
+  results-schema/1 + keying columns (2026-12-16): four trailing columns --
+      * `a_bursts`, `b_bursts` -- how many times station A / B keyed (rising
+        edges of the half-duplex key, hangtime-bridged), counted from the
+        simulator's `[ptt] t=.. a|b key` log lines of the cell's own run.
+      * `collisions` -- how many times both stations were keyed at once
+        (`[collision] .. start` lines), a T/R collision. A run whose first
+        attempt collided can connect only on its second: stratify goodput by it.
+      * `collision_s` -- total seconds of those overlaps, summed from the
+        `end dur=` lines, 3 places. An overlap still open when the log ends
+        counts in `collisions` but adds nothing here.
+      Read from the live lines, not the shutdown `keying summary` line, which a
+      sim killed at teardown often never prints. The counts equal the summary's;
+      the seconds agree within 0.1 s (the summary counts whole blocks). "" for
+      all four = keying was not logged: no sim log (missing, unreadable, or the
+      sim died before its banner) or a full-duplex sim. A 0 is a real zero. An
+      `ok+retry` row reports its last attempt (the sim log is truncated at each
+      launch). run_cell removes the cell's sim log before each attempt.
+    Append = no bump.
   2026-12-15, no column change: run_cell removes the cell's statistics files
     before each attempt. Up to then a cell whose simulator wrote none read
     whatever an earlier run, the attempt before a retry, or (NP_STATS_DIR)
@@ -255,6 +273,7 @@ COLUMNS = [
     "pa_drive_db",
     "alc_cut_db",
     "alc_min_drive_db",
+    "a_bursts", "b_bursts", "collisions", "collision_s",
 ]
 
 # Per-column caster for the READER side (read_corpus). Everything is stored as text in
@@ -284,6 +303,7 @@ COLUMN_TYPES = {
     "pa_drive_db": float,
     "alc_cut_db": float,
     "alc_min_drive_db": float,
+    "a_bursts": int, "b_bursts": int, "collisions": int, "collision_s": float,
 }
 
 

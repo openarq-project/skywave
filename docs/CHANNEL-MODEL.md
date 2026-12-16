@@ -959,6 +959,15 @@ the channel physics:
   amateur and military HF practice; full-duplex operation is available but
   should be labeled explicitly wherever it is used, since it structurally
   favors modems that can decode while their own transmitter is keyed.
+- Each row records the keying of its own run: `a_bursts`, `b_bursts`
+  (how often each station keyed), `collisions` (how often both were keyed
+  at once, a T/R collision) and `collision_s` (their total seconds). They
+  are counted from the simulator's live `[ptt]` and `[collision]` log lines,
+  not from its shutdown summary, which a sim killed at teardown often never
+  prints. An overlap still open at the end of the log counts as a collision
+  but adds no seconds. Blank means keying was not logged (no sim log, or a
+  full-duplex sim); a 0 is a real zero. Stratify goodput by `collisions`: a
+  run that collided once can connect only on its second attempt.
 
 ## 12. Scope and limitations
 

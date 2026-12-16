@@ -1473,3 +1473,16 @@ def test_run_cell_still_scores_a_modem_failure(tmp_path, monkeypatch):
     monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
     row = _refusing_cell(tmp_path, monkeypatch, ["RESULT 100/512 B in 4.0s\n"], rc=2)
     assert row["status"] == "partial"
+
+
+def test_a_pin_refusal_is_named_too(tmp_path, monkeypatch):
+    """The runner stamps each adapter line ("[+   0.123] ...") before it keeps it,
+    so the refusal line does not START with the adapter's own "FAIL:"."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    with pytest.raises(SystemExit) as e:
+        _refusing_cell(tmp_path, monkeypatch,
+                       ["mercury provenance: v1.9.19 [pinned] bin=mercury\n",
+                        "\n", "FAIL: mercury commit e9f0072 is not the pinned abc1234\n"],
+                       rc=3)
+    assert "FAIL: mercury commit e9f0072 is not the pinned abc1234" in str(e.value)

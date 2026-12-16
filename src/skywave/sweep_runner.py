@@ -1360,8 +1360,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
             # error, never a transfer outcome: modem_adapter). It used to be
             # scored `fail`, like a modem that lost its payload, and the run went
             # on to the next cell. No row: nothing ran.
-            why = next((ln.strip() for ln in txt.splitlines()
-                        if "KILL_BUDGET_SHORT" in ln or ln.lstrip().startswith("FAIL:")),
+            # (each kept line carries the runner's "[+  0.123] " stamp)
+            why = next((re.sub(r"^\[\+[\d. ]+\]\s*", "", ln).strip()
+                        for ln in txt.splitlines()
+                        if "KILL_BUDGET_SHORT" in ln or "FAIL:" in ln),
                        f"see {os.path.join(LOGDIR, base + '.log')}")
             raise SystemExit(f"sweep_runner: [{modem}] the adapter refused to run "
                              f"this cell (exit 3): {why} -- a configuration error, "

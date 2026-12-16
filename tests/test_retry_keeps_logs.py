@@ -123,3 +123,15 @@ def test_a_rename_failure_does_not_abort_the_cell(tmp_path, monkeypatch, capsys)
     assert row["status"] == "ok+retry"
     assert (tmp_path / f"{BASE}.log.att0").exists()
     assert ".sim.log" in capsys.readouterr().out
+
+
+def test_only_regular_files_are_renamed(tmp_path, monkeypatch, capsys):
+    """An operator may point SIM_LOG at a device (/dev/null): never rename that."""
+    moved = []
+    real = os.rename
+    monkeypatch.setattr(sweep_runner.os, "rename",
+                        lambda a, b: (moved.append(str(a)), real(a, b))[1])
+    row = _drive(tmp_path, monkeypatch, [NOCONN, OK], sim_log="/dev/null")
+    assert row["status"] == "ok+retry"
+    assert "/dev/null" not in moved and (tmp_path / f"{BASE}.log.att0").exists()
+    assert "could not keep" not in capsys.readouterr().out

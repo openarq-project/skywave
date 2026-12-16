@@ -1424,7 +1424,7 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         # the LAST attempt's ticks, so no first-attempt copy exists to keep.
         kept = []
         for path in (log, env["SIM_LOG"], npstats + ".11", npstats + ".22"):
-            if not os.path.exists(path):
+            if not os.path.isfile(path):       # missing, or a device (/dev/null)
                 continue
             try:
                 os.rename(path, f"{path}.att{att}")

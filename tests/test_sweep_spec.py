@@ -1424,3 +1424,52 @@ def test_a_refused_rig_ladder_says_refused_not_no_peak(tmp_path, monkeypatch, ca
         "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
     out = capsys.readouterr().out
     assert "refused to run (rc=3)" in out and "did it connect and transmit" not in out
+
+
+# ---- an adapter that refuses to run is a configuration error, not a row --------------
+# Exit 3 is the adapters' refusal: a modem pin gate, or a hard kill too short for the
+# connect window or session (modem_adapter). The runner scored it `fail`, like a modem
+# that lost its payload, and went on to the next cell: the dev dry run of 2026-12-16
+# wrote three such rows for three session cells and its step exited 0.
+
+def _refusing_cell(tmp_path, monkeypatch, lines, rc):
+    from test_progress_corpus import _FakePopen
+
+    class _Refuses(_FakePopen):
+        script = list(lines)
+
+        def wait(self):
+            self.returncode = rc
+            return rc
+
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Refuses)
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        return sweep_runner.run_cell("loopback", {"sigma": 0, "payload": 512,
+                                                  "timeout": 60}, 0, w, f, "spec")
+
+
+def test_run_cell_stops_the_run_when_the_adapter_refuses(tmp_path, monkeypatch):
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    with pytest.raises(SystemExit) as e:
+        _refusing_cell(tmp_path, monkeypatch,
+                       ["SESSION_KILL_BUDGET_SHORT have=270s need=385s: "
+                        "raise SKYW_KILL_PAD_EXTRA by >= 115\n"], rc=3)
+    msg = str(e.value)
+    assert "refused to run" in msg and "exit 3" in msg
+    assert "SESSION_KILL_BUDGET_SHORT have=270s need=385s" in msg
+    rows = list(csv.DictReader(open(tmp_path / "row.csv")))
+    assert rows == []                       # no row for a run that never started
+
+
+def test_run_cell_still_scores_a_modem_failure(tmp_path, monkeypatch):
+    """Exit 1 (no connect) and 2 (incomplete) are outcomes and stay rows."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    row = _refusing_cell(tmp_path, monkeypatch, ["RESULT 100/512 B in 4.0s\n"], rc=2)
+    assert row["status"] == "partial"

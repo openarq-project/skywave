@@ -1354,6 +1354,18 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
             p.wait()
         el = round(time.time() - t0, 1)
         txt = "".join(chunks)
+        if p.returncode == 3:
+            # The adapter refused to run: a modem pin gate, or a hard kill too
+            # short for its connect window or session (exit 3 is a configuration
+            # error, never a transfer outcome: modem_adapter). It used to be
+            # scored `fail`, like a modem that lost its payload, and the run went
+            # on to the next cell. No row: nothing ran.
+            why = next((ln.strip() for ln in txt.splitlines()
+                        if "KILL_BUDGET_SHORT" in ln or ln.lstrip().startswith("FAIL:")),
+                       f"see {os.path.join(LOGDIR, base + '.log')}")
+            raise SystemExit(f"sweep_runner: [{modem}] the adapter refused to run "
+                             f"this cell (exit 3): {why} -- a configuration error, "
+                             f"not a result; no row is written and the run stops")
         curve = parse_progress(txt)
         got = tot = 0; dt = el; intact = "false"; gp = 0.0; peak = 0; sn = -99.0
         conn = ""    # blank = not reported (fail_connect row, or a pre-connect_s adapter)

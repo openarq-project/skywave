@@ -154,5 +154,8 @@ in-session `DISCONNECTED` lines) and `SESSION_TIMING` (`total_s` = first CONNECT
 last turn delivered, on `bench_time()`; `connect_modem_s`; `session_s`). A session
 cell fails closed (exit 3, `SESSION_KILL_BUDGET_SHORT`) when the runner's hard kill
 cannot hold ready + connect + session budget + teardown; raise
-`SKYW_KILL_PAD_EXTRA`. sweep_runner runs session cells with no stall early-out
+`SKYW_KILL_PAD_EXTRA`. Exit 3 is an adapter's refusal to run, for any reason (this
+budget, a widened connect window's, a modem pin gate): sweep_runner writes no row
+for it and stops the run, naming the refusal (until 2026-12-16 it wrote a `fail`
+row and went on). sweep_runner runs session cells with no stall early-out
 and no connect retry. Design: openarq bakeoff `winlink-session-2026-10/DESIGN.md`.

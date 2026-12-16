@@ -131,6 +131,17 @@ good as the modes the ladder reached, and the harness cannot see modes, only
 conditions. A modem whose hottest mode the ladder does not provoke is still
 over-driven in a cell that does reach it; `pa_drive_db` (below) shows that per row.
 
+**Every rung must carry data.** The simulator writes its statistics every two
+seconds, so a run that only sent connect frames, was refused by a pin or
+kill-budget gate, or was killed, still leaves a file. A `rig` ladder condition
+whose adapter exits with anything but 0 (delivered) or 2 (connected, ran out of
+time) fails the calibration, and the message names the condition and the exit
+code. The record lists every run's exit code (`runs`). Legacy keeps writing and
+prints a WARNING. A calibration run also gets the hard-kill time (`SKYW_KILL_AT`)
+as a cell does, so an adapter with a widened connect window refuses a kill
+budget that is too short instead of being cut mid-transfer: set
+`SKYW_KILL_PAD_EXTRA` for a calibration as for the cells.
+
 **The target is measured from the PA ceiling.** The target (default -1) is dB below
 `SIM_PA_VSAT`, the level the PA limits the envelope at, as the simulator reports
 it. At the default ceiling of 32767 this is the same number as before. Each row's

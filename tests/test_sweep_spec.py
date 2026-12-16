@@ -20,6 +20,7 @@ Run:  cd skywave && python3 -m pytest tests/test_sweep_spec.py -q
 import csv
 import json
 import sys
+import time
 
 import pytest
 
@@ -1300,3 +1301,83 @@ def test_a_rig_ladder_rung_where_nothing_transmitted_writes_no_gain(tmp_path, mo
     assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 20000, abs=1e-4)
     rec = json.loads((tmp_path / "results" / "loopback_txgain.rig.json").read_text())
     assert {c["dir"] for c in rec["conditions"]} == {".11"}
+
+
+# ---- a ladder rung where the modem never connected (tenth review, Opus) --------------
+# The simulator writes statistics every 2 s, so a run that only ever sent connect
+# frames, or was refused or killed, still leaves a file: "every rung left statistics"
+# did not mean "every rung reached the modes it was there for".
+
+def _calibration_with_rcs(monkeypatch, tmp_path, stats, rcs, seen_env=None):
+    """_fake_calibration, with the adapter's exit code per ladder condition
+    (`rcs`: {SIGMA: rc}; 0 otherwise)."""
+    _fake_calibration(monkeypatch, tmp_path, stats)
+    inner = sweep_runner.sp.run
+
+    def fake_run(argv, cwd=None, env=None, **kw):
+        p = inner(argv, cwd=cwd, env=env, **kw)
+        if argv and argv[0] == "timeout":
+            if seen_env is not None:
+                seen_env.append(dict(env))
+            p.returncode = rcs.get(env["SIGMA"], 0)
+        return p
+    monkeypatch.setattr(sweep_runner.sp, "run", fake_run)
+
+
+_RIG_LIVE = {"tx_chain": "rig", "robust_peak": 20000, "pa_in_robust_peak": 20000,
+             "pa_vsat": 32767.0, "duty": 0.4}
+
+
+@pytest.mark.parametrize("rc,why", [(1, "did not connect"), (3, "refused to run"),
+                                    (124, "was killed")])
+def test_a_rig_ladder_rung_that_never_connected_writes_no_gain(tmp_path, monkeypatch,
+                                                              capsys, rc, why):
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _calibration_with_rcs(monkeypatch, tmp_path, {".11": _RIG_LIVE}, {"7000": rc})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    assert not (tmp_path / "results").exists()
+    out = capsys.readouterr().out
+    assert f"rc={rc}" in out and why in out and "sigma=7000" in out
+
+
+def test_a_rig_ladder_rung_that_connected_but_did_not_finish_counts(tmp_path, monkeypatch):
+    """Exit 2 is a transfer that connected and ran out of time: the modes were sent."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    _calibration_with_rcs(monkeypatch, tmp_path, {".11": _RIG_LIVE}, {"4000": 2})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    rec = json.loads((tmp_path / "results" / "loopback_txgain.rig.json").read_text())
+    assert [r["rc"] for r in rec["runs"]] == [0, 0, 2]
+    assert [r["condition"] for r in rec["runs"]] == [
+        "sigma=0 fade=off", "sigma=7000 fade=off", "sigma=4000 fade=poor"]
+
+
+def test_legacy_calibration_says_when_a_rung_did_not_connect(tmp_path, monkeypatch,
+                                                           capsys):
+    """Legacy keeps writing (its rules are not changed), but says so."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _calibration_with_rcs(monkeypatch, tmp_path,
+                          {".11": {"robust_peak": 17232, "papr_robust_db": 11.4}},
+                          {"7000": 1})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    assert (tmp_path / "results" / "loopback_txgain.txt").exists()
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "rc=1" in out and "sigma=7000" in out
+
+
+def test_calibration_tells_the_adapter_when_the_hard_kill_falls(tmp_path, monkeypatch):
+    """run_cell exports SKYW_KILL_AT; a calibration did not, so an adapter's
+    kill-budget check (a widened connect window) never ran there."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    monkeypatch.delenv("SKYW_KILL_PAD_EXTRA", raising=False)
+    seen = []
+    _calibration_with_rcs(monkeypatch, tmp_path, {".11": {"robust_peak": 17232}}, {},
+                          seen_env=seen)
+    t0 = time.time()
+    assert sweep_runner.calibrate_pep("loopback", payload=1500, timeout=120) == 0
+    kill_at = float(seen[0]["SKYW_KILL_AT"])
+    assert t0 + 150 - 1 <= kill_at <= time.time() + 150      # 120 s + loopback's 30 s pad

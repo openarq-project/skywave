@@ -19,6 +19,7 @@ Run:  cd skywave && python3 -m pytest tests/test_sweep_spec.py -q
 """
 import csv
 import json
+import re
 import sys
 import time
 
@@ -1507,3 +1508,112 @@ def test_a_real_pin_violation_names_the_mismatch_and_the_log(tmp_path, monkeypat
     assert "FAIL: mercury pin gate FAILED" in msg
     assert "does not match" in msg                    # the problem, not only the header
     assert str(tmp_path) in msg and ".log" in msg     # and where the whole text is
+
+
+# ---- keying columns (a_bursts, b_bursts, collisions, collision_s) ------------------
+
+_BANNER_HD = ("channel_sim[gen8]: transport=sock(/tmp/x,shim=off) clock=virt_time(max=120s)"
+              "  half-duplex keying=PTT hang=80ms=4blk  tr_key=15ms=1blk tr_unkey=25ms=1blk"
+              "  fade=off block=1024f/21.3ms  gain=1.4246 sigma=0\n")
+_BANNER_FD = ("channel_sim[gen8]: transport=alsa  full-duplex passthrough  "
+              "tr_key=15ms=1blk tr_unkey=25ms=1blk  fade=off block=1024f/21.3ms\n")
+_KEYED = (
+    "channel_sim: READY effects built in 0.0s\n" + _BANNER_HD +
+    "channel_sim: [ptt] t=5.973 a key\n"
+    "channel_sim: [ptt] t=8.704 a unkey\n"
+    "channel_sim: [ptt] t=9.173 b key\n"
+    "channel_sim: [ptt] t=11.904 b unkey\n"
+    "channel_sim: [ptt] t=12.373 a key\n"
+    "channel_sim: [ptt] t=12.500 b key\n"
+    "channel_sim: [collision] t=12.500 start\n"
+    "channel_sim: [ptt] t=12.713 a unkey\n"
+    "channel_sim: [collision] t=12.713 end dur=0.213\n"
+    "channel_sim: [ptt] t=18.261 b unkey\n")
+_SUMMARY = ("channel_sim: lockstep B->A: station ended (hdr=None)\n"
+            "channel_sim: keying summary a_bursts=2 b_bursts=2 collisions=1 "
+            "collision_s=0.2\n")
+
+
+def test_keying_cols_from_a_log_with_a_summary_match_the_summary(tmp_path):
+    p = tmp_path / "c.sim.log"
+    p.write_text(_KEYED + _SUMMARY)
+    got = sweep_runner.keying_cols(str(p))
+    m = re.search(r"a_bursts=(\d+) b_bursts=(\d+) collisions=(\d+) collision_s=([\d.]+)",
+                  _SUMMARY)
+    assert (got["a_bursts"], got["b_bursts"], got["collisions"]) == tuple(
+        int(x) for x in m.groups()[:3])
+    assert abs(got["collision_s"] - float(m.group(4))) < 0.1   # summary counts whole blocks
+    assert got["collision_s"] == 0.213
+
+
+def test_keying_cols_from_a_log_killed_mid_run(tmp_path):
+    """No summary (the sim was SIGKILLed), last line an unkey: same answer."""
+    p = tmp_path / "c.sim.log"
+    p.write_text(_KEYED)
+    assert sweep_runner.keying_cols(str(p))["a_bursts"] == 2
+
+
+def test_keying_cols_open_collision_counts_but_adds_no_seconds(tmp_path):
+    p = tmp_path / "c.sim.log"
+    p.write_text(_KEYED + "channel_sim: [ptt] t=20.0 a key\n"
+                 "channel_sim: [ptt] t=20.1 b key\n"
+                 "channel_sim: [collision] t=20.100 start\n")
+    assert sweep_runner.keying_cols(str(p)) == {
+        "a_bursts": 3, "b_bursts": 3, "collisions": 2, "collision_s": 0.213}
+
+
+def test_keying_cols_real_zeros_when_it_logged_but_nothing_happened(tmp_path):
+    p = tmp_path / "c.sim.log"
+    p.write_text(_BANNER_HD)
+    assert sweep_runner.keying_cols(str(p)) == {
+        "a_bursts": 0, "b_bursts": 0, "collisions": 0, "collision_s": 0.0}
+
+
+def test_keying_cols_blank_when_keying_was_not_logged(tmp_path):
+    blank = {"a_bursts": "", "b_bursts": "", "collisions": "", "collision_s": ""}
+    p = tmp_path / "c.sim.log"
+    p.write_text(_BANNER_FD)                              # full duplex: no [ptt] lines
+    assert sweep_runner.keying_cols(str(p)) == blank
+    p.write_text("")                                      # sim never printed its banner
+    assert sweep_runner.keying_cols(str(p)) == blank
+    assert sweep_runner.keying_cols(str(tmp_path / "nope.log")) == blank
+
+
+def test_run_cell_row_carries_the_keying_of_its_own_sim_log(tmp_path, monkeypatch):
+    from test_progress_corpus import _FakePopen
+
+    class _Sim(_FakePopen):
+        script = ["RESULT 512/512 B in 4.0s\n"]
+
+        def __init__(self, argv, **kw):
+            super().__init__(argv, **kw)
+            with open(kw["env"]["SIM_LOG"], "w") as f:
+                f.write(_KEYED)
+
+    cell = {"sigma": 0, "payload": 512, "timeout": 60}
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Sim)
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        row = sweep_runner.run_cell("loopback", cell, 0, w, f, "spec")
+    assert (row["a_bursts"], row["b_bursts"], row["collisions"],
+            row["collision_s"]) == (2, 2, 1, 0.213)
+    assert COLUMNS[-4:] == ["a_bursts", "b_bursts", "collisions", "collision_s"]
+
+
+def test_run_cell_row_without_a_sim_log_differs_only_by_four_blank_fields(
+        tmp_path, monkeypatch):
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512,
+                                                 "timeout": 60})
+    assert [row[c] for c in COLUMNS[-4:]] == ["", "", "", ""]
+    assert COLUMNS[-5] == "alc_min_drive_db"
+    # a log left by an earlier run of the same cell is not this run's
+    stale = tmp_path / "stale.sim.log"
+    stale.write_text(_KEYED)
+    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512,
+                                                 "timeout": 60,
+                                                 "env": {"SIM_LOG": str(stale)}})
+    assert row["a_bursts"] == ""

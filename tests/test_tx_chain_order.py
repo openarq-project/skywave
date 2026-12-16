@@ -648,3 +648,108 @@ def test_rig_ptt_head_at_the_default_settle_time():
         lost[chain] = (first - delay) * 1000.0 / cs.FS    # ms of the burst not delivered
     assert lost["legacy"] == pytest.approx(21.3, abs=0.1)
     assert lost["rig"] == pytest.approx(21.3 - 10.6, abs=0.3)
+
+
+def _threaded_pair_outputs(cs, a_in, b_in, stats=None):
+    """Both directions through `Link.run`, each on its own thread, as the real-time
+    ALSA path runs them (`run_rig`: one thread per direction). The cable is
+    replaced by lists: `read_block` takes the next input block, `write_block`
+    keeps a copy of the output."""
+    import threading
+    ab, ba, _ptt = built_pair(cs)
+    outs = {}
+    for link, blocks in ((ab, a_in), (ba, b_in)):
+        it, got = iter(blocks), []
+        outs[link.name] = got
+
+        def read_block(link=link, it=it):
+            x = next(it, None)
+            if x is None:
+                return False
+            link.xin[:] = x
+            return True
+
+        def write_block(link=link, got=got):
+            got.append(link.xout.copy())
+            return True
+
+        link.read_block, link.write_block = read_block, write_block
+        if stats:
+            link.stats_path = stats + (".11" if link is ab else ".22")
+    # `run` sets the shared stop event when one direction's input ends, so give
+    # each direction its own: both must drain their whole input here.
+    ab.stop, ba.stop = threading.Event(), threading.Event()
+    errs = []
+
+    def go(link):
+        try:
+            link.run()
+        except BaseException as e:           # a thread's exception is otherwise lost
+            errs.append((link.name, repr(e)))
+
+    ts = [threading.Thread(target=go, args=(l,)) for l in (ab, ba)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(120)
+    assert not any(t.is_alive() for t in ts), "a direction's thread did not finish"
+    assert not errs, errs
+    return outs, ab, ba
+
+
+RIG_THREADED = {
+    "plain": {},
+    "fade+offset": {"SIM_WATTERSON": "poor", "SIM_FREQ_OFFSET_HZ": "37"},
+    "loop": {"SIM_ALC_LOOP": "modern"},
+    "loop+fade": {"SIM_ALC_LOOP": "ideal", "SIM_ALC_LOOP_DRIVE_DB": "6",
+                  "SIM_WATTERSON": "moderate"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(RIG_THREADED))
+def test_rig_on_two_threads_is_the_same_signal_as_on_one(name):
+    """The real-time ALSA path runs each direction's `Link.run` on its own thread;
+    `rig` had only run in the single-threaded lockstep loop. Full duplex, so the
+    two directions share nothing they should: each direction's output must be bit
+    for bit what that direction gives when it runs alone. A PA, loop, fade or
+    filter state shared between the directions would show here."""
+    env = dict(SIM_TX_CHAIN="rig", SIGMA="700", TXGAIN="1.3", SIM_PA="rapp",
+               SIM_PA_VSAT="24000", **RIG_THREADED[name])
+    n = 60
+    cs = load_shipped(**env)
+    a_in = list(burst_blocks(cs, n, 31, on=(9, 4)))
+    b_in = list(burst_blocks(cs, n, 32, on=(5, 6)))
+    outs, _ab, _ba = _threaded_pair_outputs(cs, a_in, b_in)
+    cs = load_shipped(**env)
+    ab, ba, _ptt = built_pair(cs)
+    for link, blocks in ((ab, a_in), (ba, b_in)):
+        alone = []
+        for x in blocks:
+            link.xin[:] = x
+            link.process()
+            link.nblocks += 1
+            alone.append(link.xout.copy())
+        got = outs[link.name]
+        assert len(got) == n
+        assert all(np.array_equal(g, w) for g, w in zip(got, alone)), link.name
+        assert any(np.any(g) for g in got)
+
+
+def test_rig_half_duplex_runs_on_two_threads(tmp_path):
+    """Half duplex (keyed by VOX) on the threaded path: the
+    delivery gate reads the other direction's key state, so the output is not
+    one fixed signal, but both directions must run to the end, deliver something
+    in each direction and write statistics that name the chain."""
+    cs = load_shipped(SIM_TX_CHAIN="rig", SIGMA="300", TXGAIN="1.3",
+                      SIM_HALF_DUPLEX="1", SIM_PTT="0", SIM_ALC_LOOP="modern",
+                      NP_STATS=str(tmp_path / "np"))
+    n = 76
+    a_in = list(burst_blocks(cs, n, 41, on=(9, 10)))
+    b_in = [x if 11 <= k % 19 <= 17 else np.zeros_like(x)
+            for k, x in enumerate(burst_blocks(cs, n, 42, on=(1, 0)))]
+    outs, ab, ba = _threaded_pair_outputs(cs, a_in, b_in, stats=str(tmp_path / "np"))
+    assert [len(v) for v in outs.values()] == [n, n]
+    for link, sfx in ((ab, ".11"), (ba, ".22")):
+        st = json.loads((tmp_path / ("np" + sfx)).read_text())
+        assert st["tx_chain"] == "rig" and st["alc_loop"].startswith("modern")
+        assert st["act_rms"] > 0 and st["duty"] > 0

@@ -66,6 +66,10 @@ class AdapterConfig:
     # 0 = off (the pre-2026-07-29 behaviour: a transfer is silent between its "sent"
     # line and its RESULT line). See ModemAdapter.progress for why this exists.
     progress_s: float = 0.0
+    # Winlink-session preset (skywave/session.py). "" = the classic one-way transfer;
+    # set, the preset fixes the bytes (argv payload ignored) and the session engine
+    # replaces transfer() through the adapter's session_endpoints() hook.
+    session: str = ""
     env: dict = field(default_factory=dict)   # full env, for passthrough to channel_sim
 
     @classmethod
@@ -86,6 +90,7 @@ class AdapterConfig:
             ptt=g("SIM_PTT", "0") == "1",
             watterson=g("SIM_WATTERSON", "off"),
             progress_s=float(g("SKYW_PROGRESS_S", "0") or "0"),
+            session=g("SKYW_SESSION", ""),
             env=e,
         )
 
@@ -141,6 +146,14 @@ class ModemAdapter(abc.ABC):
     ready_timeout_s = 15.0           # how long to wait for both stations to accept control
     connect_timeout_s = 140.0        # overall budget for link_connect (incl. its retries)
 
+    # Per-CONNECT-attempt window, for adapters whose link_connect loops CONNECT/ABORT.
+    # None = this adapter has no window knob. An adapter that sets attempt_s calls
+    # _connect_window_from_env() from its __init__; unset env leaves its instrument
+    # byte-identical.
+    attempt_s = None
+    attempts = 3
+    attempt_pause_s = 3.5            # the ABORT/LISTEN pause between failed attempts
+
     def __init__(self, cfg: AdapterConfig):
         self.cfg = cfg
         self._sim = None             # channel_sim Popen (a session leader); torn down in run()
@@ -149,6 +162,49 @@ class ModemAdapter(abc.ABC):
         self.snrs = []               # telemetry: observed SN samples (sn_med = median)
         self._prog_t0 = None         # transfer-start mark; None = progress() is a no-op
         self._prog_next = float("inf")
+        # Modem-attributable connect timing on bench_time(): the FIRST "CONNECT ..."
+        # command an adapter sends (note_cmd) and the first "CONNECTED" control line
+        # (on_line). connect_s (base) is the whole link_connect() wall window, which
+        # includes adapter-side sleeps/MYCALL/LISTEN/settle that differ per adapter;
+        # a session's total_s uses this instead (winlink-session DESIGN.md §3).
+        self._t_connect_cmd = None
+        self._n_connect_cmds = 0
+        self._session_t0 = self._session_t_end = None    # set by session.run_session
+        self._connected_at = {}      # station -> bench_time of its first CONNECTED line
+
+    def _connect_window_from_env(self):
+        """SKYW_<NAME>_ATTEMPT_S / SKYW_<NAME>_ATTEMPTS: the per-attempt CONNECT window
+        and attempt count (first Mercury, 2026-10-17; armstrong and VARA 2026-10-19,
+        whose deep floors the fixed window censored). Loud on a bad value; silent, and
+        the instrument unchanged, when neither is set."""
+        up = self.name.upper()
+        a = os.environ.get(f"SKYW_{up}_ATTEMPT_S", "").strip()
+        n = os.environ.get(f"SKYW_{up}_ATTEMPTS", "").strip()
+        if not a and not n:
+            return
+        self.attempt_s = float(a) if a else self.attempt_s
+        self.attempts = int(n) if n else self.attempts
+        if not (self.attempt_s > 0 and self.attempts >= 1):
+            raise ValueError(f"SKYW_{up}_ATTEMPT_S={a!r} / SKYW_{up}_ATTEMPTS={n!r}: "
+                             "need a window > 0 and at least 1 attempt")
+        # Each failed attempt costs its window plus the ABORT/LISTEN pause; the budget
+        # never shrinks below the adapter's own default.
+        self.connect_timeout_s = max(type(self).connect_timeout_s,
+                                     self.attempts * (self.attempt_s + self.attempt_pause_s) + 5.0)
+        print(f"{self.name} connect window: attempts={self.attempts} attempt_s={self.attempt_s:g} "
+              f"budget_s={self.connect_timeout_s:g}", flush=True)
+        # Fail closed if the runner's hard kill cannot hold the widened budget: a row
+        # SIGTERMed mid-transfer would score as 'timeout', silently. Same exit code as
+        # the pin gate (3): a configuration error, not a transfer outcome.
+        kill_at = os.environ.get("SKYW_KILL_AT", "").strip()
+        if kill_at:
+            need = (self.ready_timeout_s + self.connect_timeout_s
+                    + float(self.cfg.timeout_s) + 15.0)
+            have = float(kill_at) - time.time()
+            if have < need:
+                print(f"{up}_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
+                      f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
+                raise SystemExit(3)
 
     # ---------------- modem-specific hooks ----------------
     def preclean_patterns(self):
@@ -205,6 +261,70 @@ class ModemAdapter(abc.ABC):
         and scan telemetry. Adapters call this for every line they read."""
         bench_pipes.fwd_ptt(self._sim, station, line)
         self.scan_telemetry(station, line)
+        if station not in self._connected_at and line.startswith("CONNECTED"):
+            self._connected_at[station] = self.bench_time()
+
+    def note_cmd(self, station: str, cmd: str):
+        """Adapters call this for every control command they send (their _snd). Only
+        the first CONNECT is kept: the user-visible connect starts there, retries
+        included."""
+        if cmd.startswith("CONNECT "):
+            self._n_connect_cmds += 1
+            if self._t_connect_cmd is None:
+                self._t_connect_cmd = self.bench_time()
+
+    # Winlink-session role map: (caller station, answerer station). The CALLER is the
+    # station that sends CONNECT. The contract's A/B letters do not fix it (armstrong's
+    # A calls; vara/mercury's B calls), so each adapter states it.
+    session_roles = ("B", "A")
+
+    def _session_timing(self):
+        """The session's headline clock, all on bench_time() (review H1):
+        total_s = first CONNECT command -> last turn delivered, in ABSOLUTE bench
+        time, so nothing is double-counted whichever station reports CONNECTED
+        first (VARA's answerer does, by ~0.65 s) and no harness step before the
+        first CONNECT (MYCALL/LISTEN/sleeps, which differ per adapter) is in it.
+        connect_modem_s = first CONNECT -> the CALLER's CONNECTED (what Pat sees).
+        Values that are not plausible durations (a wall-clock fallback mixed with
+        virtual time) are reported as None, never as numbers."""
+        def dur(a, b):
+            if a is None or b is None:
+                return None
+            d = b - a
+            return round(d, 3) if 0 <= d < 1e5 else None
+        tc = self._t_connect_cmd
+        tk = self._connected_at.get(self.session_roles[0])
+        return {"connect_modem_s": dur(tc, tk),
+                "total_s": dur(tc, self._session_t_end),
+                "session_s": dur(self._session_t0, self._session_t_end),
+                "connected_to_start_s": (round(self._session_t0 - tk, 3)
+                                         if tk is not None and self._session_t0 is not None
+                                         else None),
+                "connect_cmds": self._n_connect_cmds}
+
+    def _session_kill_budget_ok(self):
+        """Fail closed when the runner's hard kill (SKYW_KILL_AT) cannot hold the
+        whole session cell: ready + connect budget + session budget + teardown.
+        A row killed mid-session has no RESULT and silently scores 'timeout',
+        and the shortfall differs per modem (review H2: VARA's 80 s pad)."""
+        kill_at = self.cfg.env.get("SKYW_KILL_AT", "").strip()
+        if not kill_at:
+            return True
+        need = (self.ready_timeout_s + self.connect_timeout_s + float(self.cfg.timeout_s)
+                + float(getattr(self, "session_teardown_s", 30.0)))
+        have = float(kill_at) - time.time()
+        if have < need:
+            print(f"SESSION_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
+                  f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
+            return False
+        return True
+
+    def session_endpoints(self):
+        """Winlink-session hook: return (caller_data_sock, answerer_data_sock), both
+        connected, AFTER link_connect(). The engine sets them non-blocking and also
+        pumps every control socket in self.nm (self.buf holds their partial lines).
+        An adapter that does not implement it cannot run a SKYW_SESSION cell."""
+        raise NotImplementedError(f"{self.name}: no session_endpoints() hook")
 
     def make_payload(self) -> bytes:
         """Incompressible, seed-deterministic payload (so paired-seed A/B sees identical
@@ -280,6 +400,8 @@ class ModemAdapter(abc.ABC):
             signal.signal(signal.SIGTERM, _on_term)
         except ValueError:           # not the main thread (embedded use): leave as is
             pass
+        if cfg.session and not self._session_kill_budget_ok():
+            return 3
         for pat in self.preclean_patterns():
             sp.run(["pkill", "-9", "-f", pat], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         try:
@@ -295,7 +417,12 @@ class ModemAdapter(abc.ABC):
                 self.fail_connect(f"no CONNECT sigma={cfg.sigma}")
                 return 1
             connect_s = round(time.time() - tc0, 1)
-            payload = self.make_payload()
+            if cfg.session:
+                from skywave import session as wsession
+                payload = wsession.payload(cfg.session, cfg.seed)
+            else:
+                payload = self.make_payload()
+            total = len(payload)
             t0 = time.time()
             b0 = self.bench_time()
             # Arm the progress clock so the first in-loop call anchors the curve at
@@ -313,7 +440,10 @@ class ModemAdapter(abc.ABC):
                 # anchors the same instant for a real-time rig. Emitted only when
                 # ticks are on, so a run without them is byte-identical to before.
                 print(f"XFER_START bench={b0:.3f} wall={t0:.3f}", flush=True)
-            recv = bytes(self.transfer(payload, t0 + cfg.timeout_s))
+            if cfg.session:
+                recv = bytes(wsession.run_session(self, cfg.session, t0 + cfg.timeout_s))
+            else:
+                recv = bytes(self.transfer(payload, t0 + cfg.timeout_s))
             dt = self.bench_time() - b0
             # Terminal tick: pin the curve's final point at the true end of the
             # transfer so the scorer never extrapolates between the last cadence
@@ -324,14 +454,16 @@ class ModemAdapter(abc.ABC):
             self._prog_t0 = None
             wall_dt = time.time() - t0
             got = len(recv)
-            intact = recv[:cfg.payload_bytes] == payload
+            intact = recv[:total] == payload
             goodput = got / dt if dt > 0 else 0.0
-            res = AdapterResult(got, cfg.payload_bytes, dt, intact, goodput,
+            res = AdapterResult(got, total, dt, intact, goodput,
                                 self.peak_bitrate(), self.sn_med(), connect_s,
                                 round(wall_dt, 1))
             print(res.result_line(), flush=True)
             print("RESULT_JSON " + json.dumps(res.as_dict()), flush=True)
-            return 0 if (got >= cfg.payload_bytes and intact) else 2
+            if cfg.session:
+                print("SESSION_TIMING " + json.dumps(self._session_timing()), flush=True)
+            return 0 if (got >= total and intact) else 2
         finally:
             self._in_teardown = True
             self.teardown_stations()

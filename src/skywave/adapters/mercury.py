@@ -173,6 +173,9 @@ class MercuryAdapter(ModemAdapter):
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
 
+    def session_endpoints(self):
+        return self.bdat, self.adat   # caller (B) data, answerer (A) data
+
     def scan_telemetry(self, station, line):
         m = re.search(r"BITRATE \(\d+\) (\d+) BPS", line)
         if m:
@@ -191,39 +194,11 @@ class MercuryAdapter(ModemAdapter):
         for pat in ["arecord -D plughw", "aplay -D plughw"]:
             sp.run(["pkill", "-9", "-f", pat], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
-    def _connect_window_from_env(self):
-        """SKYW_MERCURY_ATTEMPT_S / SKYW_MERCURY_ATTEMPTS: loud on a bad value, silent
-        (and the instrument unchanged) when neither is set."""
-        a = os.environ.get("SKYW_MERCURY_ATTEMPT_S", "").strip()
-        n = os.environ.get("SKYW_MERCURY_ATTEMPTS", "").strip()
-        if not a and not n:
-            return
-        self.attempt_s = float(a) if a else self.attempt_s
-        self.attempts = int(n) if n else self.attempts
-        if not (self.attempt_s > 0 and self.attempts >= 1):
-            raise ValueError(f"SKYW_MERCURY_ATTEMPT_S={a!r} / SKYW_MERCURY_ATTEMPTS={n!r}: "
-                             "need a window > 0 and at least 1 attempt")
-        # Each failed attempt costs its window plus the 3.5 s ABORT/LISTEN pause.
-        self.connect_timeout_s = max(150.0, self.attempts * (self.attempt_s + 3.5) + 5.0)
-        print(f"mercury connect window: attempts={self.attempts} attempt_s={self.attempt_s:g} "
-              f"budget_s={self.connect_timeout_s:g}", flush=True)
-        # Fail closed if the runner's hard kill cannot hold the widened budget: a row
-        # SIGTERMed mid-transfer would score as 'timeout', silently. Same exit code as
-        # the pin gate (3): a configuration error, not a transfer outcome.
-        kill_at = os.environ.get("SKYW_KILL_AT", "").strip()
-        if kill_at:
-            need = (self.ready_timeout_s + self.connect_timeout_s
-                    + float(self.cfg.timeout_s) + 15.0)
-            have = float(kill_at) - time.time()
-            if have < need:
-                print(f"MERCURY_KILL_BUDGET_SHORT have={have:.0f}s need={need:.0f}s: "
-                      f"raise SKYW_KILL_PAD_EXTRA by >= {need - have:.0f}", flush=True)
-                raise SystemExit(3)
-
     # ---- helpers ----
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

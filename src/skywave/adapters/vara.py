@@ -98,9 +98,18 @@ class VaraAdapter(ModemAdapter):
     ready_timeout_s = (VARA_START_TIMEOUT_S + 15.0
                        if VARA_LIFECYCLE == "per-run" else 20.0)
     connect_timeout_s = 250.0
+    # Per-CONNECT-attempt window (SKYW_VARA_ATTEMPT_S / _ATTEMPTS, 2026-10-19). The defaults
+    # (75 s x 3) are the instrument every corpus through 2026-10-19 measured. At VARA's
+    # depth floor connects came only on the third attempt (August d24/poor: 194-203 s),
+    # so the window, not VARA, ended attempts there. The pause between attempts pumps
+    # 3 s + 0.7 s.
+    attempt_s = 75.0
+    attempts = 3
+    attempt_pause_s = 3.7
 
     def __init__(self, cfg):
         super().__init__(cfg)
+        self._connect_window_from_env()
         self.a = self.b = self.adat = self.bdat = None
         self.nm = {}
         self.buf = {}
@@ -216,12 +225,12 @@ class VaraAdapter(ModemAdapter):
         self._snd(self.a, "LISTEN ON"); time.sleep(0.7)
         # 3 attempts like every other adapter (a single attempt is a connect-rate
         # handicap); inter-attempt waits PUMP so the PTT relay never stalls.
-        for attempt in range(1, 4):
+        for attempt in range(1, self.attempts + 1):
             self._snd(self.b, f"CONNECT {self.BCALL} {self.ACALL}")
-            if self._pump(min(deadline, time.time() + 75),
+            if self._pump(min(deadline, time.time() + self.attempt_s),
                           stop=lambda t: t.startswith("CONNECTED")):
                 return True
-            print(f"  (connect {attempt}/3 failed; retry)", flush=True)
+            print(f"  (connect {attempt}/{self.attempts} failed; retry)", flush=True)
             self._snd(self.b, "ABORT"); self._pump(time.time() + 3)
             self._snd(self.a, "LISTEN ON"); self._pump(time.time() + 0.7)
         return False
@@ -256,6 +265,14 @@ class VaraAdapter(ModemAdapter):
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
 
+    def session_endpoints(self):
+        # transfer() opens the data ports; a session cell skips transfer().
+        if self.adat is None:
+            self.adat = socket.create_connection(("127.0.0.1", self.A_PORT + 1), timeout=10)
+        if self.bdat is None:
+            self.bdat = socket.create_connection(("127.0.0.1", self.B_PORT + 1), timeout=10)
+        return self.bdat, self.adat   # caller (B) data, answerer (A) data
+
     def scan_telemetry(self, station, line):
         m = re.search(r"BITRATE \(\d+\)\s+(\d+) bps", line)
         if m:
@@ -286,6 +303,7 @@ class VaraAdapter(ModemAdapter):
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

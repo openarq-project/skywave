@@ -40,9 +40,18 @@ class ArmstrongAdapter(ModemAdapter):
     B_TX, B_RX = "ARM_TXB", "ARM_RXB"
     ready_timeout_s = 25.0
     connect_timeout_s = 200.0
+    # Per-CONNECT-attempt window (SKYW_ARMSTRONG_ATTEMPT_S / _ATTEMPTS, 2026-10-19). The
+    # defaults (60 s x 3) are the instrument every corpus through 2026-10-19 measured.
+    # A deep connect episode (C1 + up to 5 D0 retries) runs ~125 s and the caller gives
+    # up by itself at ~140 s, so at the floor the 60 s window, not the modem, ended most
+    # attempts, and each ABORT + re-call phase-locked the caller onto the answerer's
+    # ACCEPT re-sends (armstrong re-test R6, t5b off d32).
+    attempt_s = 60.0
+    attempts = 3
 
     def __init__(self, cfg):
         super().__init__(cfg)
+        self._connect_window_from_env()
         self.arm = os.environ.get("ARMSTRONG_BIN", "").strip() or "armstrong-hf"
         # Identify (and, if pinned, enforce) WHICH build this is, before anything is
         # launched -- see skywave.modem_provenance. A bare name is resolved on PATH
@@ -94,6 +103,8 @@ class ArmstrongAdapter(ModemAdapter):
             raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: not a number of seconds") from None
         if self.close_wait_s < 0:
             raise ValueError(f"SKYW_CLOSE_WAIT_S={_cw!r}: must be >= 0 (0 = the old fixed 2 s)")
+        # A session cell's kill-budget check (ModemAdapter) counts the orderly close.
+        self.session_teardown_s = self.close_wait_s + 15.0
         if self.direction not in ("ab", "ba"):
             raise RuntimeError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
         # Connect-then-fade cells: hold the data phase off until SIM_ATTEN_SCHEDULE's
@@ -300,7 +311,7 @@ class ArmstrongAdapter(ModemAdapter):
         self._snd(self.a, "MYCALL W1CAL"); self._snd(self.b, "MYCALL W1ANS")
         self._pump(time.time() + 1)
         self._snd(self.b, "LISTEN ON"); time.sleep(0.5)
-        for attempt in range(1, 4):
+        for attempt in range(1, self.attempts + 1):
             # A station can die mid-attempt (observed 2026-07-24 on the Mac
             # sock rig: the sim's VIRTUAL-TIMEOUT closed the cable and the
             # stations exited, leaving this control socket broken). Retrying
@@ -308,12 +319,15 @@ class ArmstrongAdapter(ModemAdapter):
             # of killing the whole sweep with an uncaught BrokenPipeError.
             try:
                 self._snd(self.a, "CONNECT W1CAL W1ANS")
-                if self._pump(min(deadline, time.time() + 60),
+                if self._pump(min(deadline, time.time() + self.attempt_s),
                               stop=lambda t: t.startswith("CONNECTED")):
                     # let the rate controller settle before data, but keep pumping so PTT
                     # and telemetry keep flowing (a hard sleep squelches the first burst).
                     # settle_s is short in virt_time so it can't race past keepalive-loss.
-                    self._pump(time.time() + self.settle_s)
+                    # A Winlink session skips the settle: the CMS banner goes out
+                    # as soon as the answerer is up (the engine gates each turn on
+                    # its writer's own CONNECTED), and VARA/Mercury have no settle.
+                    self._pump(time.time() + (0.0 if self.cfg.session else self.settle_s))
                     self._data_hold()
                     if self.direction == "ba":
                         self.adat = socket.create_connection(("127.0.0.1", self.B_PORT + 1))     # B (answerer) sender
@@ -324,11 +338,11 @@ class ArmstrongAdapter(ModemAdapter):
                         self.bdat = socket.create_connection(("127.0.0.1", self.B_PORT + 1)); self.bdat.setblocking(False)
                         print("DIRECTION ab (caller sends)", flush=True)
                     return True
-                print(f"  (connect {attempt}/3 failed; retry)", flush=True)
+                print(f"  (connect {attempt}/{self.attempts} failed; retry)", flush=True)
                 self._snd(self.a, "ABORT"); time.sleep(3)
                 self._snd(self.b, "LISTEN ON"); time.sleep(0.5)
             except OSError as e:
-                print(f"  (connect {attempt}/3: control socket died: {e})", flush=True)
+                print(f"  (connect {attempt}/{self.attempts}: control socket died: {e})", flush=True)
                 return False
         return False
 
@@ -359,6 +373,14 @@ class ArmstrongAdapter(ModemAdapter):
                         ln, self.buf[s] = self.buf[s].split(b"\r", 1)
                         self.on_line(self.nm[s], ln.decode(errors="replace").strip())
         return bytes(recv)
+
+    session_roles = ("A", "B")        # A (W1CAL) sends CONNECT
+
+    def session_endpoints(self):
+        if self.direction != "ab":
+            raise RuntimeError("SKYW_SESSION needs SKYW_DIRECTION=ab (the session "
+                               "script fixes who sends each turn)")
+        return self.adat, self.bdat   # caller (A) data, answerer (B) data
 
     def scan_telemetry(self, station, line):
         # armstrong's wire format is `BITRATE {tx} {rx}` -- two bare integers
@@ -531,6 +553,7 @@ class ArmstrongAdapter(ModemAdapter):
     def _snd(self, s, c):
         s.sendall((c + "\r").encode())
         print(f"  -> {self.nm[s]}: {c}", flush=True)
+        self.note_cmd(self.nm[s], c)
 
     def _pump(self, deadline, stop=None):
         while time.time() < deadline:

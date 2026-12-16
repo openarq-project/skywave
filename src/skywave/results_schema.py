@@ -210,7 +210,9 @@ integer -- record the change in the changelog below.
         therefore ran at fixed gain, its peak this far under the level: the
         cell's drive depth (SIM_ALC_LOOP_DRIVE_DB) is too small for that
         station's waveform, and the two directions were not levelled alike.
-        "" = no loop, or no station with statistics keyed. A small positive
+        "" = no loop, or no station with statistics keyed (a station active
+        for under 0.1 % of the cell did not key: on the ALSA path a silent
+        station still reports its loopback's start-up transient as a peak). A small positive
         value can be a single peak, or the decaying remainder of a cut made on
         a start-up transient before the statistics begin, and a cut under
         0.0005 dB is recorded as none: read anything within a few tenths of 0

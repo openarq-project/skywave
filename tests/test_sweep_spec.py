@@ -1225,3 +1225,78 @@ def test_the_runner_points_a_missing_rig_calibration_at_the_ladder(tmp_path, mon
     with pytest.raises(SystemExit) as e:
         sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
     assert "--calibrate-pep-stressed" in str(e.value)
+
+
+# ---- a station that never transmitted does not set the gain -------------------------
+# On the ALSA path a silent direction still reports a peak: the loopback's cold-start
+# transient, up to full scale, with a duty near 1e-6. A VARA that never started (no
+# display) gave a plausible-looking gain of 0.8912 that way three times before the
+# bakeoff campaign wrapper began vetting calibrations (2026-10-05). A calibration run
+# directly through this runner had no such check.
+
+_SILENT = {"robust_peak": 32768, "papr_robust_db": 55.0, "duty": 6.8e-07, "n": 9600000}
+
+
+def test_calibration_ignores_a_direction_that_never_transmitted(tmp_path, monkeypatch,
+                                                              capsys):
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {
+        ".11": {"robust_peak": 17232, "papr_robust_db": 11.4, "duty": 0.31},
+        ".22": _SILENT})
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    got = (tmp_path / "results" / "loopback_txgain.txt").read_text().strip()
+    assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 17232, abs=1e-4)
+    out = capsys.readouterr().out
+    assert ".22: silent" in out and "32768" in out and "not used" in out
+    assert "max robust_peak=17232" in out
+
+
+def test_calibration_fails_when_no_station_transmitted(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {".11": _SILENT, ".22": _SILENT})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    assert not (tmp_path / "results").exists()
+    assert "no TX peak measured" in capsys.readouterr().out
+
+
+def test_a_small_but_real_duty_still_counts(tmp_path, monkeypatch):
+    """The floor is the wrapper's 1e-3. An ACK-only station keys a few percent of
+    the run; the least active live direction in thirteen bench calibrations was
+    0.054. Both are measured as before."""
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.delenv("SIM_PROFILE", raising=False)
+    _fake_calibration(monkeypatch, tmp_path, {
+        ".11": {"robust_peak": 17232, "duty": 0.31},
+        ".22": {"robust_peak": 21000, "duty": 0.002}})
+    assert sweep_runner.calibrate_pep("loopback") == 0
+    got = (tmp_path / "results" / "loopback_txgain.txt").read_text().strip()
+    assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 21000, abs=1e-4)
+
+
+def test_a_rig_ladder_rung_where_nothing_transmitted_writes_no_gain(tmp_path, monkeypatch,
+                                                                  capsys):
+    """Under rig a rung with no statistics already fails the calibration; a rung
+    whose statistics are only start-up transients is the same hole."""
+    monkeypatch.setenv("SIM_TX_CHAIN", "rig")
+    live = {"tx_chain": "rig", "robust_peak": 20000, "pa_in_robust_peak": 20000,
+            "pa_vsat": 32767.0, "duty": 0.4}
+    dead = {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 40000,
+            "pa_vsat": 32767.0, "duty": 6.8e-07}
+    _fake_calibration(monkeypatch, tmp_path,
+                      lambda env: {".11": live, ".22": dead} if env["SIGMA"] == "0"
+                      else {".11": dead, ".22": dead})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
+    assert not (tmp_path / "results" / "loopback_txgain.rig.txt").exists()
+    assert "no TX statistics from" in capsys.readouterr().out
+    # with every rung live, the silent direction beside it is not the gain's source
+    _fake_calibration(monkeypatch, tmp_path, {".11": live, ".22": dead})
+    assert sweep_runner.calibrate_pep(
+        "loopback", conditions=sweep_runner.STRESS_LADDER) == 0
+    got = (tmp_path / "results" / "loopback_txgain.rig.txt").read_text().strip()
+    assert float(got) == pytest.approx(10 ** (-1 / 20) * 32767 / 20000, abs=1e-4)
+    rec = json.loads((tmp_path / "results" / "loopback_txgain.rig.json").read_text())
+    assert {c["dir"] for c in rec["conditions"]} == {".11"}

@@ -779,3 +779,20 @@ def test_profile_selects_the_loop(tmp_path):
     # hfchan gets the name and the numbers apart, so a typed name keeps the numbers
     d = channel_profile.to_hfchan_defaults(loaded)
     assert d["alc_loop"] == "modern" and d["alc_loop_profile"] == {"alc_loop_drive_db": 4.5}
+
+
+def test_a_start_up_transient_is_not_a_station_the_loop_missed():
+    """On the ALSA path a station that never transmitted still reports a peak: the
+    loopback's cold-start transient, at a duty near 1e-6 (the calibration's
+    floor, CALIB_MIN_DUTY, exists for the same reason). On a row whose answerer
+    never keyed, that peak read as a station the loop never cut."""
+    cut = _loop_stats(1.33, 29204)
+    transient = _loop_stats(0.0, 32767, duty=6.8e-07, n=9600000)
+    assert sweep_runner.alc_reach(transient) is None
+    both = [(".11", cut), (".22", transient)]
+    assert sweep_runner.alc_reach_col(both) == {"alc_min_drive_db": 1.33}
+    assert sweep_runner.alc_unlevelled_warning(both) == ""
+    # a station that did transmit, however briefly against the cell, still counts
+    brief = _loop_stats(0.0, 28641, duty=0.002)
+    assert sweep_runner.alc_reach_col([(".11", cut), (".22", brief)]) == {
+        "alc_min_drive_db": -0.17}

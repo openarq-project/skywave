@@ -376,6 +376,9 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     TXGAIN = 10^(target_dbfs/20) * 32767 / robust_peak. modem_txgain() picks the file up
     automatically in every subsequent campaign run.
 
+    A direction that never transmitted (calib_silent) is not measured: its peak is
+    the cold-start transient again, by the fallback, and would set the gain.
+
     `conditions` is a list of channel dicts ({"sigma":.., "watterson":..}); the gain is
     keyed to the MAX robust peak across all of them. The default (one clean cell) only
     exercises the modes the rate controller reaches on a clean channel -- the connect mode
@@ -455,6 +458,11 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
             ran.add(tx_chain_col(d))
             levelled = levelled or "alc_loop" in d
             rp = calib_peak(d)
+            if calib_silent(d):
+                print(f"  [{label}] {sfx}: silent (keyed {float(d['duty'] or 0):.1e} of "
+                      f"the run, under {CALIB_MIN_DUTY:g}): its peak {rp:.0f} is not a "
+                      f"transmission and is not used", flush=True)
+                continue
             print(f"  [{label}] {sfx}: "
                   f"{'pa_in_peak' if 'pa_in_robust_peak' in d else 'robust_peak'}={rp:.0f} "
                   f"({20 * math.log10(max(rp, 1) / 32767):+.1f} dBFS)  "
@@ -924,13 +932,15 @@ def drive_cols(stats):
 
 def alc_station(stats):
     """What the ALC loop did to one station: (deepest cut dB, peak re level dB),
-    or None without the loop, for a station that never keyed, or for statistics
-    no simulator writes. The peak is None when the loop cut: the envelope then
+    or None without the loop, for a station that never keyed (active for under
+    CALIB_MIN_DUTY of the cell), or for statistics no simulator writes. The peak is None when the loop cut: the envelope then
     sits on the level (plus any onset allowance) and says nothing more."""
     try:
         if "alc_loop" not in stats:
             return None
         if float(stats.get("n", 0) or 0) * float(stats.get("duty", 0.0) or 0.0) <= 0:
+            return None
+        if calib_silent(stats):         # an ALSA cold-start transient, not a burst
             return None
         cut = float(stats.get("alc_cut_db_max", 0) or 0)
         if cut > 0:
@@ -987,6 +997,24 @@ def alc_unlevelled_warning(both):
         out.append(f"the station in npstats{sfx} was never cut by the ALC loop "
                    f"({where}, at SIM_ALC_LOOP_DRIVE_DB={drive}) and ran at fixed gain")
     return "; ".join(out)
+
+
+# A direction keyed for less than this fraction of a calibration run did not
+# transmit. On the ALSA path it still reports a peak: the loopback's cold-start
+# transient, which `robust_peak` falls back to when nothing follows it (up to full
+# scale, duty near 1e-6). A VARA with no display gave a gain of 0.8912 that way.
+# The value is the bakeoff campaign wrapper's (vet_calibration, 2026-10-05): the
+# least active live direction in thirteen bench calibrations keyed 0.054.
+CALIB_MIN_DUTY = 1e-3
+
+
+def calib_silent(stats):
+    """True when a direction's statistics say it never transmitted. Statistics
+    with no `duty` (nothing the simulator writes) are taken as live."""
+    try:
+        return "duty" in stats and float(stats["duty"] or 0) < CALIB_MIN_DUTY
+    except (TypeError, ValueError):
+        return False
 
 
 def calib_peak(stats):

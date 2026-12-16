@@ -40,6 +40,15 @@ off the `robust_peak`, which excludes the loopback cold-start transient -- setti
 gain off the raw peak would key it to that glitch and under-drive the modem by several
 dB.
 
+A station that never transmitted is not measured. When nothing follows the
+cold-start transient the statistics have no other peak to report, so a silent
+direction reads as a peak near full scale at a duty near 1e-6. A direction keyed
+for less than 0.1 % of the run is printed as `silent` and left out, and a run in
+which neither station transmitted fails instead of writing a gain. (A VARA that
+never started, for want of a display, produced a gain of 0.8912 this way on
+three bench runs before the campaign wrapper began checking for it; a
+calibration run directly through `skywave-sweep` had no check until 2026-12-16.)
+
 ## One calibration per transmit chain
 
 The simulator has two transmit-chain orders (`SIM_TX_CHAIN`, channel-model doc
@@ -208,7 +217,8 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   keyed: 0.00 means the drive never reached the threshold and the loop did
   nothing. Like every signal column, it is the data-heavy direction's.
 - **Was every station levelled?** `alc_min_drive_db` answers for both directions.
-  For each station that keyed it takes the deepest cut the loop made, or, if the
+  For each station that keyed (active for at least 0.1 % of the cell, the
+  calibration's own floor) it takes the deepest cut the loop made, or, if the
   loop never cut, that station's peak against the threshold; the column is the
   smaller of the two. Positive means the loop cut every station, the least of
   them by that much at its deepest. Zero or negative means the loop never cut

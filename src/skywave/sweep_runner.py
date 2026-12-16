@@ -1361,10 +1361,23 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
             # scored `fail`, like a modem that lost its payload, and the run went
             # on to the next cell. No row: nothing ran.
             # (each kept line carries the runner's "[+  0.123] " stamp)
-            why = next((re.sub(r"^\[\+[\d. ]+\]\s*", "", ln).strip()
-                        for ln in txt.splitlines()
-                        if "KILL_BUDGET_SHORT" in ln or "FAIL:" in ln),
-                       f"see {os.path.join(LOGDIR, base + '.log')}")
+            said = [re.sub(r"^\[\+[\d. ]+\]\s*", "", ln).strip()
+                    for ln in txt.splitlines()]
+            logp = os.path.join(LOGDIR, base + ".log")
+            why = f"see {logp}"
+            for i, ln in enumerate(said):
+                if "KILL_BUDGET_SHORT" in ln or "FAIL:" in ln:
+                    # A pin violation is a header and then one "- problem" line
+                    # each (modem_provenance.gate): the problems say what does
+                    # not match, so they go in the reason with the header.
+                    more = []
+                    for nxt in said[i + 1:]:
+                        if not nxt.startswith("- "):
+                            break
+                        more.append(nxt[2:].strip())
+                    why = (ln + (" " + "; ".join(more) if more else "")
+                           + f" (log: {logp})")
+                    break
             raise SystemExit(f"sweep_runner: [{modem}] the adapter refused to run "
                              f"this cell (exit 3): {why} -- a configuration error, "
                              f"not a result; no row is written and the run stops")

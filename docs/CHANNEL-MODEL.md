@@ -981,8 +981,11 @@ the channel physics:
     each start with the end after it and counts it once.
   - An overlap still open when the log ends counts but adds no seconds.
   - Use the columns to separate runs before comparing them. VARA on the
-    bench (2026-12-16) connected on its second attempt in exactly the runs
-    with one collision, and those runs delivered 26 % faster on 8 kB.
+    bench (2026-12-16, 170 clean-channel runs of 8 kB) connected on its
+    second attempt in exactly the runs with one collision. Median goodput was
+    234 B/s in those 111 runs against 185 B/s in the 59 first-attempt runs,
+    but the first-attempt runs ranged from 184 to 246 B/s, and the
+    second-attempt runs finished about 2 s later overall.
 
 ## 12. Scope and limitations
 

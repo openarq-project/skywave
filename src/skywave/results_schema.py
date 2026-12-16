@@ -222,19 +222,28 @@ integer -- record the change in the changelog below.
       * `a_bursts`, `b_bursts` -- how many times station A / B keyed (rising
         edges of the half-duplex key, hangtime-bridged), counted from the
         simulator's `[ptt] t=.. a|b key` log lines of the cell's own run.
-      * `collisions` -- how many times both stations were keyed at once
-        (`[collision] .. start` lines), a T/R collision. A run whose first
-        attempt collided can connect only on its second: stratify goodput by it.
-      * `collision_s` -- total seconds of those overlaps, summed from the
+      * `collisions` -- episodes with both stations transmitting at once
+        (`[collision] .. start` lines), judged on the raw transmit flag (PTT
+        under SIM_PTT, the level detector under VOX, where a dip can split one
+        overlap in two), not on the hang-extended key. An episode the sim
+        closed with a duration of 0 or less is NOT counted: it logs one when
+        the two flags change in one block without overlapping (lockstep: the
+        first direction's check reads the other's flag from the block before),
+        so the row can read fewer than the sim's own `keying summary` line.
+      * `collision_s` -- total seconds of the counted overlaps, summed from the
         `end dur=` lines, 3 places. An overlap still open when the log ends
-        counts in `collisions` but adds nothing here.
+        counts in `collisions` but adds nothing here. On the real-time path
+        (two threads) an edge can land a block off: good to about one block.
       Read from the live lines, not the shutdown `keying summary` line, which a
-      sim killed at teardown often never prints. The counts equal the summary's;
-      the seconds agree within 0.1 s (the summary counts whole blocks). "" for
-      all four = keying was not logged: no sim log (missing, unreadable, or the
-      sim died before its banner) or a full-duplex sim. A 0 is a real zero. An
-      `ok+retry` row reports its last attempt (the sim log is truncated at each
-      launch). run_cell removes the cell's sim log before each attempt.
+      sim killed at teardown often never prints. Measured on 359 real logs that
+      have the summary (2026-12-16, bench ALSA and dev sockets): the counts
+      equal it in all, the seconds within 0.1 s (the summary counts whole
+      blocks); none of them held an episode of no length. "" for all four =
+      keying was not logged: no sim log written by this attempt (missing,
+      unreadable, left by an earlier run, or the sim died before its banner) or
+      a full-duplex sim. An `ok+retry` row reports its last attempt only. The
+      sim log is not removed: run_cell compares its inode, size and
+      modification time before and after the attempt.
     Append = no bump.
   2026-12-15, no column change: run_cell removes the cell's statistics files
     before each attempt. Up to then a cell whose simulator wrote none read

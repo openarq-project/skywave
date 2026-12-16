@@ -18,6 +18,7 @@ also survive as a filename.
 Run:  cd skywave && python3 -m pytest tests/test_sweep_spec.py -q
 """
 import csv
+import os
 import json
 import re
 import sys
@@ -1550,7 +1551,22 @@ def test_keying_cols_from_a_log_killed_mid_run(tmp_path):
     """No summary (the sim was SIGKILLed), last line an unkey: same answer."""
     p = tmp_path / "c.sim.log"
     p.write_text(_KEYED)
-    assert sweep_runner.keying_cols(str(p))["a_bursts"] == 2
+    assert sweep_runner.keying_cols(str(p)) == {
+        "a_bursts": 2, "b_bursts": 2, "collisions": 1, "collision_s": 0.213}
+
+
+def test_keying_cols_do_not_count_an_episode_of_no_length(tmp_path):
+    """The sim logs a start and an end with dur=0.000 when the two PTTs change in
+    one block without overlapping (lockstep), and on its two real-time threads an
+    end can be stamped a block before its start. Neither is an overlap."""
+    p = tmp_path / "c.sim.log"
+    p.write_text(_KEYED +
+                 "channel_sim: [collision] t=20.011 start\n"
+                 "channel_sim: [collision] t=20.011 end dur=0.000\n"
+                 "channel_sim: [collision] t=30.021 start\n"
+                 "channel_sim: [collision] t=30.000 end dur=-0.021\n")
+    assert sweep_runner.keying_cols(str(p)) == {
+        "a_bursts": 2, "b_bursts": 2, "collisions": 1, "collision_s": 0.213}
 
 
 def test_keying_cols_open_collision_counts_but_adds_no_seconds(tmp_path):
@@ -1604,6 +1620,37 @@ def test_run_cell_row_carries_the_keying_of_its_own_sim_log(tmp_path, monkeypatc
     assert COLUMNS[-4:] == ["a_bursts", "b_bursts", "collisions", "collision_s"]
 
 
+def test_run_cell_reads_a_relative_sim_log_where_the_sim_wrote_it(tmp_path, monkeypatch):
+    """The adapter, and so the sim, runs in BENCH_ROOT: a relative SIM_LOG is a
+    file under it, wherever the runner itself was started."""
+    from test_progress_corpus import _FakePopen
+    root, elsewhere = tmp_path / "bench", tmp_path / "elsewhere"
+    root.mkdir(); elsewhere.mkdir()
+
+    class _Sim(_FakePopen):
+        script = ["RESULT 512/512 B in 4.0s\n"]
+
+        def __init__(self, argv, **kw):
+            super().__init__(argv, **kw)
+            with open(os.path.join(kw["cwd"], kw["env"]["SIM_LOG"]), "w") as f:
+                f.write(_KEYED)
+
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(root))
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Sim)
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        row = sweep_runner.run_cell("loopback", {"sigma": 0, "payload": 512, "timeout": 60,
+                                                 "env": {"SIM_LOG": "rel.sim.log"}},
+                                    0, w, f, "spec")
+    assert (row["a_bursts"], row["collisions"]) == (2, 1)
+    assert not (elsewhere / "rel.sim.log").exists()
+
+
 def test_run_cell_row_without_a_sim_log_differs_only_by_four_blank_fields(
         tmp_path, monkeypatch):
     row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512,
@@ -1616,4 +1663,6 @@ def test_run_cell_row_without_a_sim_log_differs_only_by_four_blank_fields(
     row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512,
                                                  "timeout": 60,
                                                  "env": {"SIM_LOG": str(stale)}})
-    assert row["a_bursts"] == ""
+    assert [row[c] for c in COLUMNS[-4:]] == ["", "", "", ""]
+    assert stale.read_text() == _KEYED      # and it is left alone: SIM_LOG can be
+    #                                         the operator's own file

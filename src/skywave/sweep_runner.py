@@ -1071,30 +1071,50 @@ def calib_silent(stats):
 _HD_BANNER = "half-duplex keying="
 _PTT_KEY_RE = re.compile(r"channel_sim: \[ptt\] t=[\d.]+ ([ab]) key\s*$", re.M)
 _COLL_START_RE = re.compile(r"channel_sim: \[collision\] t=[\d.]+ start\s*$", re.M)
-_COLL_END_RE = re.compile(r"channel_sim: \[collision\] t=[\d.]+ end dur=([\d.]+)\s*$",
+_COLL_END_RE = re.compile(r"channel_sim: \[collision\] t=[\d.]+ end dur=(-?[\d.]+)\s*$",
                           re.M)
+_KEYING_BLANK = {"a_bursts": "", "b_bursts": "", "collisions": "", "collision_s": ""}
+
+
+def file_sig(path):
+    """What tells one writing of a file from the next without reading it: inode,
+    size and modification time. None when it cannot be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def keying_cols(sim_log):
     """a_bursts, b_bursts, collisions, collision_s from the sim's LIVE log lines
     ([ptt] and [collision], written as they happen), not from the shutdown summary,
-    which a killed sim never prints. "" for all four unless the log's banner says
-    the sim was half-duplex (the only mode that keys and logs it) -- so a missing or
-    unreadable log, a sim that died before its banner, and full duplex are blank,
-    and a zero is a real zero. An overlap still open at the end of the log adds to
-    `collisions` but not to `collision_s`."""
-    blank = {"a_bursts": "", "b_bursts": "", "collisions": "", "collision_s": ""}
+    which a killed sim never prints.
+
+    "" for all four unless the log's banner says the sim was half-duplex (the only
+    mode that keys and logs it): a missing or unreadable log, a sim that died before
+    its banner, and full duplex are blank. With the banner, a 0 means the sim
+    logged no such event.
+
+    An episode the sim closed with a duration of 0 or less is not counted. The sim
+    logs one when the two PTTs change in the same block with no overlap (under
+    lockstep the first direction's check reads the other station's flag from the
+    block before; on the two real-time threads the stamps can be a block apart).
+    An overlap still open at the end of the log adds to `collisions` but not to
+    `collision_s`."""
     try:
         with open(sim_log, errors="replace") as f:
             txt = f.read()
     except OSError:
-        return blank
+        return dict(_KEYING_BLANK)
     if _HD_BANNER not in txt:
-        return blank
+        return dict(_KEYING_BLANK)
     keys = [m.group(1) for m in _PTT_KEY_RE.finditer(txt)]
+    durs = [float(d) for d in _COLL_END_RE.findall(txt)]
+    empty = sum(1 for d in durs if d <= 0)
     return {"a_bursts": keys.count("a"), "b_bursts": keys.count("b"),
-            "collisions": len(_COLL_START_RE.findall(txt)),
-            "collision_s": round(sum(float(d) for d in _COLL_END_RE.findall(txt)), 3)}
+            "collisions": max(0, len(_COLL_START_RE.findall(txt)) - empty),
+            "collision_s": round(sum(d for d in durs if d > 0), 3)}
 
 
 def calib_peak(stats):
@@ -1320,12 +1340,12 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
                 os.remove(npstats + sfx)
             except OSError:
                 pass
-        # Same for the sim log the keying columns read: a run whose sim never
-        # started must not inherit an earlier run's.
-        try:
-            os.remove(env["SIM_LOG"])
-        except OSError:
-            pass
+        # The sim log the keying columns read is NOT removed (SIM_LOG can be the
+        # operator's own path): its signature now tells this attempt's log from
+        # one an earlier run left there. The adapter runs in BENCH_ROOT, so a
+        # relative SIM_LOG is the sim's file under it.
+        sim_log = os.path.join(BENCH_ROOT, env["SIM_LOG"])
+        sim_log_was = file_sig(sim_log)
         t0 = time.time()
         # The hard kill's wall instant, so an adapter can bound its own teardown
         # waits inside it (armstrong's orderly close, 2026-10-10).
@@ -1573,8 +1593,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
            # Every station, not only the data-heavy one: the least drive over
            # the ALC loop's level. At or under 0, a station ran unlevelled.
            **alc_reach_col(both),
-           # Keying counted from the sim's own log lines (see keying_cols).
-           **keying_cols(env["SIM_LOG"])}
+           # Keying counted from the sim's own log lines (see keying_cols); blank
+           # when this attempt wrote no sim log (the file is as it was before it).
+           **(keying_cols(sim_log) if file_sig(sim_log) != sim_log_was
+              else _KEYING_BLANK)}
     writer.writerow(row); fcsv.flush()
     lbl = f" [{label}]" if label else ""
     print(f"[{modem}]{lbl} s={sigma}({row['snr3k']}dB) {watt} p={payload} r{rep}: "

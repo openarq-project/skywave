@@ -960,14 +960,25 @@ the channel physics:
   should be labeled explicitly wherever it is used, since it structurally
   favors modems that can decode while their own transmitter is keyed.
 - Each row records the keying of its own run: `a_bursts`, `b_bursts`
-  (how often each station keyed), `collisions` (how often both were keyed
-  at once, a T/R collision) and `collision_s` (their total seconds). They
-  are counted from the simulator's live `[ptt]` and `[collision]` log lines,
-  not from its shutdown summary, which a sim killed at teardown often never
-  prints. An overlap still open at the end of the log counts as a collision
-  but adds no seconds. Blank means keying was not logged (no sim log, or a
-  full-duplex sim); a 0 is a real zero. Stratify goodput by `collisions`: a
-  run that collided once can connect only on its second attempt.
+  (how often each station keyed, hang time bridged), `collisions` (episodes
+  with both stations transmitting at once) and `collision_s` (their total
+  seconds). They are counted from the simulator's live `[ptt]` and
+  `[collision]` log lines, not from its shutdown summary, which a simulator
+  stopped at teardown often never prints. Blank means keying was not logged
+  (no simulator log from this run, or a full-duplex simulator).
+  - A collision is judged on the raw transmit flag (the modem's PTT under
+    `SIM_PTT`, the level detector under VOX), not on the hang-extended key
+    the bursts are counted on. Under VOX a dip in level inside one overlap
+    can split it into several episodes.
+  - An episode the simulator closed with no length is not counted. It logs
+    one when the two flags change in the same block without overlapping, so
+    the row can read one fewer than the simulator's own summary line.
+  - On the real-time path the two directions run on two threads and an edge
+    can land one block off: read `collision_s` to about a block (21 ms).
+  - An overlap still open when the log ends counts but adds no seconds.
+  - Use the columns to separate runs before comparing them. VARA on the
+    bench (2026-12-16) connected on its second attempt in exactly the runs
+    with one collision, and those runs delivered 26 % faster on 8 kB.
 
 ## 12. Scope and limitations
 

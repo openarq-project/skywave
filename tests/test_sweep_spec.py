@@ -26,6 +26,7 @@ import pytest
 
 from skywave import sweep_runner
 from skywave.results_schema import COLUMNS
+from test_modem_provenance import _pin, repo  # noqa: F401  (a real pin violation)
 
 
 def _write_spec(tmp_path, cells):
@@ -1486,3 +1487,23 @@ def test_a_pin_refusal_is_named_too(tmp_path, monkeypatch):
                         "\n", "FAIL: mercury commit e9f0072 is not the pinned abc1234\n"],
                        rc=3)
     assert "FAIL: mercury commit e9f0072 is not the pinned abc1234" in str(e.value)
+
+
+def test_a_real_pin_violation_names_the_mismatch_and_the_log(tmp_path, monkeypatch, repo):
+    """A real pin violation is several lines (modem_provenance.gate; printed by
+    adapters/mercury.py on its exit-3 path): a header, one "  - problem" line
+    each, a blank line and the override hint. The header alone does not say what
+    failed to match (thirteenth review, Opus, 5d2412d)."""
+    from skywave.modem_provenance import PinViolation, gate
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    with pytest.raises(PinViolation) as v:
+        gate(str(repo / "fakemodem"), modem="mercury", pin_file=_pin(tmp_path))
+    printed = f"\nFAIL: {v.value}\n"                  # as mercury.py prints it
+    assert printed.count("\n") > 3                    # the real, multi-line shape
+    with pytest.raises(SystemExit) as e:
+        _refusing_cell(tmp_path, monkeypatch, printed.splitlines(keepends=True), rc=3)
+    msg = str(e.value)
+    assert "FAIL: mercury pin gate FAILED" in msg
+    assert "does not match" in msg                    # the problem, not only the header
+    assert str(tmp_path) in msg and ".log" in msg     # and where the whole text is

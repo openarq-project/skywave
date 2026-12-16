@@ -1418,7 +1418,22 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         # failure (no carrier acquired at all) is treated as a transient worth one retry.
         if status != "fail_connect" or att == attempts - 1:
             break
-        print(f"    (connect-fail; retry {att + 1}/{attempts - 1})", flush=True)
+        # The retry reuses every path this attempt wrote: keep its evidence first
+        # (adapter has exited; the next launch would truncate/remove all of it).
+        # The progress CSV is not here: it is written once, after this loop, from
+        # the LAST attempt's ticks, so no first-attempt copy exists to keep.
+        kept = []
+        for path in (log, env["SIM_LOG"], npstats + ".11", npstats + ".22"):
+            if not os.path.exists(path):
+                continue
+            try:
+                os.rename(path, f"{path}.att{att}")
+                kept.append(f"{path}.att{att}")
+            except OSError as e:
+                print(f"    (could not keep {path} as .att{att}: {e})", flush=True)
+        note = (f"; first attempt kept as {os.path.basename(kept[0])}"
+                if kept and kept[0].startswith(log) else "")
+        print(f"    (connect-fail; retry {att + 1}/{attempts - 1}{note})", flush=True)
         between_cell_cleanup()
     if att > 0 and status != "fail_connect":
         status += "+retry"

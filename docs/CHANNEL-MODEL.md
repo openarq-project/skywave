@@ -972,9 +972,13 @@ the channel physics:
     can split it into several episodes.
   - An episode the simulator closed with no length is not counted. It logs
     one when the two flags change in the same block without overlapping, so
-    the row can read one fewer than the simulator's own summary line.
+    the row can read fewer than the simulator's own summary line, by one for
+    each such episode.
   - On the real-time path the two directions run on two threads and an edge
-    can land one block off: read `collision_s` to about a block (21 ms).
+    can land one block off: read `collision_s` to about a block (21 ms), and
+    an overlap shorter than a block can go uncounted. The simulator's check
+    is not locked there, so one overlap can be logged twice; the row pairs
+    each start with the end after it and counts it once.
   - An overlap still open when the log ends counts but adds no seconds.
   - Use the columns to separate runs before comparing them. VARA on the
     bench (2026-12-16) connected on its second attempt in exactly the runs

@@ -1569,6 +1569,26 @@ def test_keying_cols_do_not_count_an_episode_of_no_length(tmp_path):
         "a_bursts": 2, "b_bursts": 2, "collisions": 1, "collision_s": 0.213}
 
 
+def test_keying_cols_pair_each_start_with_its_end(tmp_path):
+    """The sim's check runs unlocked on its two real-time threads, so one overlap
+    can be logged with two starts or two ends (narrow re-read of the thirteenth
+    review). Each start is paired with the end that follows it; a second start
+    inside an open episode, and an end with none open, are the same episode."""
+    S = "channel_sim: [collision] t=20.000 start\n"
+    E = "channel_sim: [collision] t=20.200 end dur={}\n"
+    p = tmp_path / "c.sim.log"
+
+    def got(tail):
+        p.write_text(_BANNER_HD + tail)
+        c = sweep_runner.keying_cols(str(p))
+        return c["collisions"], c["collision_s"]
+
+    assert got(S + E.format("0.213") + S + E.format("-0.021") + E.format("-0.021")) == (1, 0.213)
+    assert got(S + S + E.format("0.200")) == (1, 0.2)
+    assert got(S + E.format("0.200") + E.format("0.200")) == (1, 0.2)
+    assert got(S + E.format("0.000") + S) == (1, 0.0)          # the open one counts
+
+
 def test_keying_cols_open_collision_counts_but_adds_no_seconds(tmp_path):
     p = tmp_path / "c.sim.log"
     p.write_text(_KEYED + "channel_sim: [ptt] t=20.0 a key\n"

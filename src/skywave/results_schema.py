@@ -233,7 +233,10 @@ integer -- record the change in the changelog below.
       * `collision_s` -- total seconds of the counted overlaps, summed from the
         `end dur=` lines, 3 places. An overlap still open when the log ends
         counts in `collisions` but adds nothing here. On the real-time path
-        (two threads) an edge can land a block off: good to about one block.
+        (two threads) an edge can land a block off: good to about one block,
+        and an overlap shorter than a block can be stamped 0 or less and go
+        uncounted. The sim's check is unlocked there, so one overlap can carry
+        two starts or two ends: each start is paired with the end after it.
       Read from the live lines, not the shutdown `keying summary` line, which a
       sim killed at teardown often never prints. Measured on 359 real logs that
       have the summary (2026-12-16, bench ALSA and dev sockets): the counts

@@ -612,7 +612,7 @@ def test_row_says_how_far_the_least_driven_station_got():
     loop's level runs at fixed gain, and only the other statistics file showed it
     (bench4, 2026-12-15: the acknowledging station at 1.5 dB of drive)."""
     col = sweep_runner.alc_reach_col
-    assert COLUMNS[-1] == "alc_min_drive_db"
+    assert COLUMNS[-5] == "alc_min_drive_db"      # the keying columns follow it
     data, ack = _loop_stats(1.479, 29203), _loop_stats(0.0, 28641, duty=0.08)
     # the bench pair: the sender is cut 1.48 dB at its peaks, the other station's
     # peak stays 0.17 dB under the level and the loop never touches it

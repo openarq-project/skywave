@@ -170,3 +170,47 @@ def test_clock_virtual_requires_sock_transport(tmp_path):
                env=skywave.child_env(env), cwd=REPO_ROOT, capture_output=True, timeout=15)
     assert r.returncode == 2
     assert b"SIM_CLOCK=virt_time requires" in r.stderr
+
+
+def test_row_keying_columns_from_a_real_sim_log(sock_dir, tmp_path):
+    """The results row's keying columns (sweep_runner.keying_cols) read the
+    simulator's own log, so this drives a real simulator and parses what it
+    wrote: the banner and the [ptt]/[collision] lines in their real format.
+
+    Script, in blocks (hang = 4 blocks): A keys 0-3, B keys 2-5, so both are
+    keyed in blocks 2-3 (one real collision, two blocks long). After the keys
+    have dropped, B keys 14-15 and A keys 16-17: B's PTT drops in the block A's
+    rises. Nothing overlaps there, but under lockstep the first direction's
+    check reads the other station's flag from the block before and logs a
+    zero-length episode (thirteenth review, Opus). The row does not count it."""
+    from skywave import sweep_runner
+    cs = load_sim(SIGMA=0, SEED=777, SIM_HALF_DUPLEX=1, SIM_PTT=1)
+    sim = start_sim(sock_dir, SIGMA=0, SIM_HALF_DUPLEX=1, SIM_PTT=1)
+    a_on = set(range(0, 4)) | {16, 17}
+    b_on = set(range(2, 6)) | {14, 15}
+    try:
+        sa, sb = connect(sock_dir, "a.sock"), connect(sock_dir, "b.sock")
+        fa, fb = sa.makefile("rb"), sb.makefile("rb")
+        buf = bytearray(cs.NBYTES)
+        tone = tone_block(cs).tobytes()
+        silence = bytes(cs.NBYTES)
+        for k in range(26):
+            assert sock_frames.recv_into(fa, sock_frames.HDR_SIM,
+                                         memoryview(buf)) is not None
+            assert sock_frames.recv_into(fb, sock_frames.HDR_SIM,
+                                         memoryview(buf)) is not None
+            sa.sendall(sock_frames.pack_station(k, int(k in a_on), cs.BLOCK,
+                                                tone if k in a_on else silence))
+            sb.sendall(sock_frames.pack_station(k, int(k in b_on), cs.BLOCK,
+                                                tone if k in b_on else silence))
+        sa.close(); sb.close()
+    finally:
+        err = stop_sim(sim)
+    log = tmp_path / "real.sim.log"
+    log.write_bytes(err)
+    text = err.decode(errors="replace")
+    assert text.count("[ptt]") == 8, text            # two bursts each, key + unkey
+    got = sweep_runner.keying_cols(str(log))
+    two_blocks = round(2 * cs.BLOCK / cs.FS, 3)
+    assert got == {"a_bursts": 2, "b_bursts": 2, "collisions": 1,
+                   "collision_s": two_blocks}, text

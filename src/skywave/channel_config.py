@@ -162,7 +162,9 @@ class ChannelConfig:
         # channel_sim refuses the loop's knobs with no SIM_ALC_LOOP at all (a
         # forgotten name). to_env() always writes SIM_ALC_LOOP, so reading this
         # as "off" would turn that refused environment into one that runs.
-        if not s("SIM_ALC_LOOP"):
+        # Not beside a SIM_PROFILE: the profile may name the loop, and from_env
+        # does not read profiles (for any field), so it cannot tell.
+        if not s("SIM_ALC_LOOP") and not s("SIM_PROFILE"):
             orphan = [k for k in ("SIM_ALC_LOOP_DRIVE_DB", "SIM_ALC_LOOP_LEVEL_DB",
                                   "SIM_ALC_LOOP_RELEASE_MS") if s(k)]
             if orphan:

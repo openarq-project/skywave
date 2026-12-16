@@ -366,7 +366,9 @@ envelope. It adds no delay. Per sample, with `cut` the gain reduction in dB:
   or an environment that sets it, and leaves the loop's other knobs inert
   (in the environment they are not read, so even a value that is not a
   number is ignored). Those knobs with no `SIM_ALC_LOOP` at all are refused
-  as a mistake, by the simulator and by `ChannelConfig.from_env`. A
+  as a mistake, by the simulator and by `ChannelConfig.from_env` (which
+  does not read a `SIM_PROFILE`, so beside one it leaves the question to
+  the simulator). A
   profile's `alc_loop = false`, `"none"`, `"0"` or `""` is the same explicit
   off; a profile is a typed file, though, and a string where one of its
   numbers belongs is an error whatever the loop says, as for every other

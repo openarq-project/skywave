@@ -157,15 +157,17 @@ one sample, with two consequences:
   tenths of a dB away.
 - It does not repeat exactly with a real modem either. On bench4 the clean rung's
   peak has been the same in every measurement so far (nine, over two runs on
-  2026-12-15), although the sessions are not sample-identical: the active RMS
-  differs in the fourth digit, and each percentile moved by one 0.05 dB
-  histogram bin between repeats. The noisy rung, which sets the ladder's gain,
+  2026-12-15), although the sessions are not sample-identical: across the seven
+  plain repeats the active RMS ranged from 7110 to 7130 and the 99.99th
+  percentile moved by one 0.05 dB histogram bin (the 99.9th did not move
+  between like-for-like repeats). The noisy rung, which sets the ladder's gain,
   was measured twice that day with the same modem and settings: the largest
   sample moved 0.17 dB (22173 to 21741, so the gain written moved from 1.3171 to
   1.3433), the 99.99th percentile by one bin (0.05 dB), the 99.9th by none. Two
   measurements, so a first figure. The two runs used different skywave builds
   (`0e4d2cb` and `94e363f`); the simulator's output for this configuration is
-  bit-identical between them on synthetic input, but the cause of the
+  bit-identical between them on synthetic input (in process, not through the
+  bench's socket transport and virtual clock), but the cause of the
   difference between the sessions is not identified, so the build is not ruled
   out by a bench measurement. The table above is the first run's.
 
@@ -217,12 +219,23 @@ transmission's envelope peak at the set power (channel-model doc, Section 6.2):
   station that went over only inside that allowance was not cut either, and
   reads 0.00. The runner prints a WARNING naming the station's statistics file
   (`<log>.npstats.11` / `.22`) in both cases, and `hfchan` prints the same
-  finding with its statistics. A small positive value can be a single peak, so
-  read anything within a few tenths of 0 as marginal.
+  finding with its statistics. A small positive value can be a single peak, or
+  the decaying remainder of a cut made on a start-up transient before the
+  statistics begin, so read anything within a few tenths of 0 as marginal.
 - **A cell reads only its own statistics.** The runner removes the cell's
-  statistics files before each attempt. A cell whose simulator wrote none has
-  blank signal columns; before 2026-12-15 it showed whatever an earlier run had
-  left at the same path.
+  statistics files before each attempt. Before 2026-12-15 a cell whose simulator
+  wrote none showed whatever an earlier run, the attempt before a retry, or
+  (under `NP_STATS_DIR`) another cell had left at the same path. Now such a row
+  has `act_rms` 0.0, blank `tx_chain`, `peak_dbfs`, `papr_db` and drive columns,
+  and `snr3k` / `snr2k7` at their nominal figures (from the noise setting and an
+  assumed signal level, not a measurement): treat `act_rms` 0.0 as "no signal
+  statistics for this row".
+- **It is not equal average power.** The loop holds the peak. On a waveform with
+  rare high peaks it rides them, and the average power rises with the drive depth
+  (about +1.8 dB at 3 dB of drive on synthetic Gaussian noise; channel-model doc,
+  Section 6.2).
+  Compare modems under the loop at one stated drive depth, and do not mix loop-on
+  and loop-off rows in one comparison.
 
 **Measured with a real modem** (armstrong, bench4, 2026-12-15; five 4096-byte
 sessions per cell on a clean channel, in noise and on the `poor` fade; the harvest

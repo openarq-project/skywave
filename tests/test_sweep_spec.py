@@ -914,6 +914,62 @@ def test_run_cell_never_reads_statistics_it_did_not_produce(tmp_path, monkeypatc
     assert row["tx_chain"] == "" and row["peak_dbfs"] == ""
     assert row["alc_cut_db"] == "" and row["alc_min_drive_db"] == ""
     assert "ALC loop" not in capsys.readouterr().out
+    # what such a row does carry: no measured level, and the NOMINAL signal-to-noise
+    assert row["act_rms"] == 0.0 and row["snr3k"] == sweep_runner.snr3k_nominal(0)
+
+
+def test_a_retry_does_not_read_the_first_attempts_statistics(tmp_path, monkeypatch):
+    """The row reports the LAST attempt. If its simulator wrote no statistics, the
+    ones the failed first attempt left must not fill the row."""
+    from test_progress_corpus import _FakePopen
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    launches = []
+
+    class _Sim(_FakePopen):
+        def __init__(self, argv, **kw):
+            launches.append(kw["env"]["NP_STATS"])
+            if len(launches) == 1:                       # attempt 0: stats, no connect
+                self.script = ["no CONNECT\n"]
+                with open(kw["env"]["NP_STATS"] + ".11", "w") as f:
+                    json.dump({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
+                               "robust_peak": 20000}, f)
+            else:                                        # attempt 1: runs, no stats
+                self.script = ["RESULT 512/512 B in 4.0s\n"]
+            super().__init__(argv, **kw)
+
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Sim)
+    monkeypatch.setattr(sweep_runner.time, "sleep", lambda s: None)
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        row = sweep_runner.run_cell("loopback", {"sigma": 0, "payload": 512,
+                                                 "timeout": 60}, 0, w, f, "spec")
+    assert len(launches) == 2
+    assert row["act_rms"] == 0.0 and row["peak_dbfs"] == ""
+
+
+def test_cells_sharing_an_np_stats_dir_path_do_not_share_statistics(tmp_path, monkeypatch):
+    """Under NP_STATS_DIR the path is <modem>_s<sigma>_r<rep>: cells that differ
+    only in label share it, and the second must not show the first one's figures."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    d = tmp_path / "np"
+    d.mkdir()
+    monkeypatch.setenv("NP_STATS_DIR", str(d))
+    first = _scripted_cell(tmp_path, monkeypatch,
+                           {"sigma": 0, "payload": 512, "timeout": 60, "label": "a"},
+                           stats={".11": {"n": 1000, "duty": 1.0, "act_rms": 5000.0,
+                                          "robust_peak": 20000}})
+    assert first["act_rms"] == 5000.0 and (d / "loopback_s0_r0.11").exists()
+    second = _scripted_cell(tmp_path, monkeypatch,
+                            {"sigma": 0, "payload": 512, "timeout": 60, "label": "b"})
+    assert second["act_rms"] == 0.0 and second["peak_dbfs"] == ""
 
 
 def test_run_cell_says_when_a_station_never_reached_the_alc_loop(tmp_path, monkeypatch,

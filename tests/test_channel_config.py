@@ -175,7 +175,7 @@ def test_an_empty_or_missing_loop_field_is_off_not_a_refusal():
     assert ChannelConfig.from_env(env).alc_loop_release_ms == "300"
 
 
-def test_from_env_refuses_loop_numbers_with_no_loop_as_the_simulator_does():
+def test_from_env_refuses_loop_numbers_with_no_loop_as_the_simulator_does(tmp_path):
     """The simulator refuses the loop's knobs with no SIM_ALC_LOOP (a forgotten
     name). to_env() always writes SIM_ALC_LOOP, so a from_env that read this as
     "off" would turn a refused environment into one that runs with no loop."""
@@ -189,6 +189,15 @@ def test_from_env_refuses_loop_numbers_with_no_loop_as_the_simulator_does():
         assert cs.build_channel_effects() == 2
     assert ChannelConfig.from_env({"SIM_ALC_LOOP": "off",
                                    "SIM_ALC_LOOP_DRIVE_DB": "6"}).alc_loop == "off"
+    # A SIM_PROFILE can name the loop, and from_env does not read profiles (for any
+    # field): it cannot call these knobs orphans, and the simulator runs this one.
+    prof = tmp_path / "p.toml"
+    prof.write_text('[tx]\nchain = "rig"\nalc_loop = "modern"\n')
+    env = {"SIM_PROFILE": str(prof), "SIM_ALC_LOOP_DRIVE_DB": "6"}
+    assert ChannelConfig.from_env(env).alc_loop_drive_db == 6.0
+    cs = load_sim(**env)
+    assert not isinstance(cs.build_channel_effects(), int) and cs.ALC_LOOP == "modern"
+    load_sim()                                         # leave a loadable module behind
 
 
 def test_from_env_reads_an_off_loops_numbers_as_the_simulator_does():

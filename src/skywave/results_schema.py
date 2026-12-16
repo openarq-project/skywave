@@ -211,12 +211,19 @@ integer -- record the change in the changelog below.
         cell's drive depth (SIM_ALC_LOOP_DRIVE_DB) is too small for that
         station's waveform, and the two directions were not levelled alike.
         "" = no loop, or no station with statistics keyed. A small positive
-        value can be a single peak, so read anything within a few tenths of 0
-        as marginal. (Up to 2026-12-15 a cell also read whatever statistics
-        files an earlier run had left at its path; run_cell now removes them
-        before each attempt, so a cell whose simulator wrote none has blank
-        signal columns.)
+        value can be a single peak, or the decaying remainder of a cut made on
+        a start-up transient before the statistics begin, and a cut under
+        0.0005 dB is recorded as none: read anything within a few tenths of 0
+        as marginal.
     Append = no bump.
+  2026-12-15, no column change: run_cell removes the cell's statistics files
+    before each attempt. Up to then a cell whose simulator wrote none read
+    whatever an earlier run, the attempt before a retry, or (NP_STATS_DIR)
+    another cell had left at the path. Such a row now has `act_rms` 0.0, blank
+    `tx_chain` / `peak_dbfs` / `papr_db` / `pa_in_dbfs` / `clip_frac` /
+    `pa_drive_db` / `alc_cut_db` / `alc_min_drive_db`, and `snr3k` / `snr2k7`
+    at their NOMINAL figures (as they always were with no statistics): treat
+    `act_rms` 0.0 as "no signal statistics".
 """
 import csv
 import json

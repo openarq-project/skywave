@@ -64,11 +64,20 @@ from skywave.modem_adapter import ModemAdapter, run_adapter
 #              control arm for the E5 state-carryover measurement, and an
 #              escape hatch for interactive debugging.
 # ---------------------------------------------------------------------------
+def _refuse(msg):
+    """A knob this adapter cannot honour is a configuration error, not a result:
+    one `FAIL:` line and exit 3. sweep_runner stops the run on exit 3, quotes the
+    line and writes no row. A bare SystemExit(msg) is exit 1, which the runner
+    scores as a `fail` row and then carries on to the next cell."""
+    print(f"VARA_CONFIG FAIL: {msg}", flush=True)
+    raise SystemExit(3)
+
+
 VARA_LIFECYCLE = (os.environ.get("SKYW_VARA_LIFECYCLE", "").strip().lower()
                   or "per-run")
 if VARA_LIFECYCLE not in ("per-run", "persistent"):
-    raise SystemExit(f"SKYW_VARA_LIFECYCLE={VARA_LIFECYCLE!r}: expected "
-                     f"'per-run' or 'persistent'")
+    _refuse(f"SKYW_VARA_LIFECYCLE={VARA_LIFECYCLE!r}: expected "
+            f"'per-run' or 'persistent'")
 
 # Launch parameters, kept identical to vara_up.py -- the wine loader is PINNED
 # to Ubuntu wine-9.0 on purpose (winehq-staging 11.13 repointed /usr/bin/wine
@@ -79,10 +88,25 @@ WINE_DLL_OVERRIDES = "mscoree=d;mshtml=d"      # kills the wine-mono/.NET popups
 # Where the two installs live. SKYW_VARA_PREFIX_A / _B (2026-12-16) move BOTH
 # together, so a second VARA version can sit beside the resident one instead of
 # replacing it (other campaigns pin the resident binary). Unset = the resident pair,
-# the instrument every VARA corpus so far measured. Refused: one without the other
-# (a mixed-version link nobody asked for), a prefix with no VARA.exe in it, and
-# either under the persistent lifecycle (that VARA is launched by someone else, so
-# the prefixes would not name the install that is running).
+# the instrument every VARA corpus so far measured. Refused (exit 3, see _refuse):
+# one without the other (a mixed-version link nobody asked for), a prefix with no
+# VARA.exe in it, a relative prefix (Wine takes only an absolute WINEPREFIX: it
+# would pass the VARA.exe check from the adapter's directory and then never
+# listen), a prefix with a space in it (the VARA_BINARY line is read by field),
+# the same prefix for both stations, and either under the persistent lifecycle
+# (that VARA is launched by someone else, so the prefixes would not name the
+# install that is running).
+#
+# NOT checked, and the operator's to get right:
+#   - which prefix is which. Each install's command port is in its own settings
+#     file, which this adapter never reads (it holds the registration code): _A
+#     must be the install set to port 8300, _B the one set to 8310. Swapped, no
+#     station listens where the adapter looks and every row is a connect failure.
+#   - that the two installs are the same version. Two different binaries run as
+#     a mixed-version link, and each launch says so (VARA_BINARY_MIXED).
+# The knob moves where VARA is launched FROM, not what is killed: _kill_vara
+# stops every VARA.exe on the box, the resident pair included. Two installs
+# share a disk, never a running bench.
 _RESIDENT_PREFIXES = ("/home/spinkham/.wine32", "/home/spinkham/.wine32B")
 
 
@@ -97,15 +121,25 @@ def _prefixes_from_env():
         return list(_RESIDENT_PREFIXES)
     for n, other, val in zip(names, reversed(names), got):
         if not val:
-            raise SystemExit(f"{other} is set but {n} is not: set both, so the "
-                             "two stations run the same install")
+            _refuse(f"{other} is set but {n} is not: set both, so the "
+                    "two stations run the same install")
     if VARA_LIFECYCLE != "per-run":
-        raise SystemExit(f"{names[0]}/{names[1]} need SKYW_VARA_LIFECYCLE=per-run: "
-                         f"under '{VARA_LIFECYCLE}' this adapter does not launch "
-                         "VARA, so the prefixes would not name what is running")
+        _refuse(f"{names[0]}/{names[1]} need SKYW_VARA_LIFECYCLE=per-run: "
+                f"under '{VARA_LIFECYCLE}' this adapter does not launch "
+                "VARA, so the prefixes would not name what is running")
+    for n, val in zip(names, got):
+        if not os.path.isabs(val):
+            _refuse(f"{n}={val}: a Wine prefix must be an absolute path")
+        if any(c.isspace() for c in val):
+            _refuse(f"{n}={val!r}: a prefix with a space in it cannot be read "
+                    "back from the VARA_BINARY line")
+    got = [os.path.normpath(val) for val in got]      # a trailing slash is the same prefix
     for n, val in zip(names, got):
         if not os.path.isfile(_vara_exe(val)):
-            raise SystemExit(f"{n}={val}: no {_vara_exe(val)}")
+            _refuse(f"{n}={val}: no {_vara_exe(val)}")
+    if os.path.realpath(got[0]) == os.path.realpath(got[1]):
+        _refuse(f"{names[0]} and {names[1]} name the same prefix ({got[0]}): two "
+                "instances of one install share its command port")
     return got
 
 
@@ -183,16 +217,24 @@ class VaraAdapter(ModemAdapter):
 
     def _relaunch(self):
         self._kill_vara()
-        self._launch_t0 = time.time()
+        # The checksum is the only identity a closed binary has: every launch
+        # names it, so a row's log says which VARA ran. Both are read BEFORE
+        # either launch and before the start-up clock: summed between the two
+        # launches, the read would start station B later than it used to start.
+        sums = []
         for station, (prefix, port) in zip("ab", VARA_PREFIXES):
-            # The checksum is the only identity a closed binary has: every launch
-            # names it, so a row's log says which VARA ran.
             try:
                 with open(_vara_exe(prefix), "rb") as f:
                     md5 = hashlib.md5(f.read()).hexdigest()
             except OSError:
                 md5 = "unreadable"
+            sums.append(md5)
             print(f"  VARA_BINARY {station} prefix={prefix} md5={md5}", flush=True)
+        if len(set(sums)) > 1 and "unreadable" not in sums:
+            print("  VARA_BINARY_MIXED a and b are different binaries: this is a "
+                  "mixed-version link", flush=True)
+        self._launch_t0 = time.time()
+        for prefix, port in VARA_PREFIXES:
             self._launch_one(prefix, port)
         print(f"  VARA launched ({len(VARA_PREFIXES)} instances); readiness is "
               f"wait_ready's single open", flush=True)

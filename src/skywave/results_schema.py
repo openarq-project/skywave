@@ -238,17 +238,35 @@ integer -- record the change in the changelog below.
         and an overlap shorter than a block can be stamped 0 or less and go
         uncounted. The sim's check is unlocked there, so one overlap can carry
         two starts or two ends: each start is paired with the end after it.
+      Under SIM_PTT these are the overlap of the modems' keying flags and
+      read the same on both transmit chains. Under VOX the flag follows the
+      signal level, which on the rig chain is the delayed signal after the PA:
+      the same handover can count one more collision there. Do not compare
+      VOX keying columns across `tx_chain`.
       Read from the live lines, not the shutdown `keying summary` line, which a
       sim killed at teardown often never prints. Measured on 359 real logs that
       have the summary (2026-12-16, bench ALSA and dev sockets): the counts
       equal it in all, the seconds within 0.1 s (the summary counts whole
-      blocks); none of them held an episode of no length. "" for all four =
+      blocks); none of them held an episode of no length. A second pass over
+      553 bench logs (2026-12-17) found 4 on the real-time ALSA path that DO
+      hold one (`start` and `end dur=0.000` at one instant): the row reads one
+      collision fewer than the summary there. Whether those were real overlaps
+      shorter than a block is not known. "" for all four =
       keying was not logged: no sim log written by this attempt (missing,
       unreadable, left by an earlier run, or the sim died before its banner) or
       a full-duplex sim. An `ok+retry` row reports its last attempt only. The
       sim log is not removed: run_cell compares its inode, size and
       modification time before and after the attempt.
     Append = no bump.
+  2026-12-17, no column change:
+      * A connect-fail retry keeps the failed attempt's row log, simulator log
+        and statistics files as `<path>.att0` (it used to overwrite them). A
+        simulator log the attempt did not write is not kept. A kept file is
+        replaced by the next run that retries on the same path.
+      * A relative NP_STATS_DIR, like a relative SIM_LOG, is taken under
+        BENCH_ROOT, where the simulator writes. Started from another directory
+        the runner used to look beside itself and the row's signal columns
+        came out blank.
   2026-12-15, no column change: run_cell removes the cell's statistics files
     before each attempt. Up to then a cell whose simulator wrote none read
     whatever an earlier run, the attempt before a retry, or (NP_STATS_DIR)

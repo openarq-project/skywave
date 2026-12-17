@@ -1579,7 +1579,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
            f"s{sigma}_{watt}_p{payload}_r{rep}"
     log = os.path.join(LOGDIR, base + ".log")
     # Signal stats always on: the measured act_rms feeds the per-row snr3k.
-    npstats = (os.path.join(os.environ["NP_STATS_DIR"], f"{modem}_s{sigma}_r{rep}")
+    # Under BENCH_ROOT when NP_STATS_DIR is relative: that is where the simulator,
+    # started there, writes them (an absolute NP_STATS_DIR is taken as it is).
+    npstats = (os.path.join(BENCH_ROOT, os.environ["NP_STATS_DIR"],
+                            f"{modem}_s{sigma}_r{rep}")
                if os.environ.get("NP_STATS_DIR")
                else os.path.join(LOGDIR, base + ".npstats"))
     env["NP_STATS"] = npstats
@@ -1762,13 +1765,20 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         for path in (log, sim_log, npstats + ".11", npstats + ".22"):
             if not os.path.isfile(path):       # missing, or a device (/dev/null)
                 continue
+            if path == sim_log and file_sig(sim_log) == sim_log_was:
+                # Not written by this attempt (it failed before its simulator
+                # opened the file): an earlier run's log, or the operator's own
+                # file, is not this attempt's evidence and stays where it is.
+                continue
             try:
                 os.rename(path, f"{path}.att{att}")
                 kept.append(f"{path}.att{att}")
             except OSError as e:
                 print(f"    (could not keep {path} as .att{att}: {e})", flush=True)
-        note = (f"; first attempt kept as {os.path.basename(kept[0])}"
-                if kept and kept[0].startswith(log) else "")
+        # Every kept file is named: under a shared SIM_LOG or NP_STATS_DIR a later
+        # cell's retry replaces them, and this line is then the only record.
+        note = ("; first attempt kept as "
+                + ", ".join(os.path.basename(k) for k in kept) if kept else "")
         print(f"    (connect-fail; retry {att + 1}/{attempts - 1}{note})", flush=True)
         between_cell_cleanup()
     if att > 0 and status != "fail_connect":

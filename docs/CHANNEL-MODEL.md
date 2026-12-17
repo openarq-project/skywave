@@ -991,22 +991,45 @@ the channel physics:
     `SIM_PTT`, the level detector under VOX), not on the hang-extended key
     the bursts are counted on. Under VOX a dip in level inside one overlap
     can split it into several episodes.
-  - An episode the simulator closed with no length is not counted. It logs
-    one when the two flags change in the same block without overlapping, so
-    the row can read fewer than the simulator's own summary line, by one for
-    each such episode.
+  - What the columns measure depends on the keying, and under VOX on the
+    transmit chain:
+    - Under `SIM_PTT` they are the overlap of the two modems' keying flags,
+      not of the signals. The numbers are the same on both chains (checked on
+      a real simulator, 2026-12-17). The `rig` chain's signal leaves about
+      10.6 ms later than the flag and its tail after unkey is not counted.
+    - Under VOX the flag follows the signal level. On the `rig` chain that
+      is the delayed signal after the power amplifier, so a handover that
+      `legacy` counts as clean can count as an overlap of a block. One
+      scripted handover measured 1 collision of 0.043 s on `legacy` and 2 of
+      0.085 s on `rig` (2026-12-17, lockstep sockets, TX filter off). Do not
+      compare VOX keying columns across chains; the `tx_chain` column says
+      which one a row ran.
+  - An episode the simulator closed with no length is not counted. Under
+    lockstep it logs one when the two flags change in the same block without
+    overlapping. The real-time ALSA path logs them too: 4 of 553 bench logs
+    read on 2026-12-17 hold one, and whether the two stations really
+    overlapped for less than a block there is not known. Either way the row
+    reads fewer than the simulator's own summary line, by one for each such
+    episode.
   - On the real-time path the two directions run on two threads and an edge
-    can land one block off: read `collision_s` to about a block (21 ms), and
-    an overlap shorter than a block can go uncounted. The simulator's check
-    is not locked there, so one overlap can be logged twice; the row pairs
-    each start with the end after it and counts it once.
+    can land one block off: read `collision_s` to about one block (21 ms at
+    the default `SIM_BLOCK`), and an overlap shorter than a block can go
+    uncounted. The simulator's check is not locked there, so one overlap can
+    be logged twice; the row pairs each start with the end after it and
+    counts it once.
   - An overlap still open when the log ends counts but adds no seconds.
+  - A row that needed the runner's connect retry (`ok+retry`) reports the
+    keying of its last attempt only. The failed attempt's simulator log is
+    kept beside it as `<log>.att0`.
   - Use the columns to separate runs before comparing them. VARA on the
-    bench (2026-12-16, 170 clean-channel runs of 8 kB) connected on its
-    second attempt in exactly the runs with one collision. Median goodput was
-    234 B/s in those 111 runs against 185 B/s in the 59 first-attempt runs,
-    but the first-attempt runs ranged from 184 to 246 B/s, and the
-    second-attempt runs finished about 2 s later overall.
+    bench (2026-12-16, 170 clean-channel runs of 8 kB) needed a second
+    connect request of its own, inside one run, in exactly the runs with one
+    collision: those 111 runs connected in 22.5 to 22.7 s (`connect_s`), the
+    other 59 in 11.0 s. (This is VARA repeating its request, not the
+    runner's retry above.) Median goodput was 234 B/s in the 111 runs against 185 B/s in
+    the 59, but the 59 ranged from 184 to 246 B/s. The two groups are not
+    the same mix of chains: 83 of the 111 ran `rig` and 52 of the 59 ran
+    `legacy`. The split holds within `legacy` alone (234 against 185 B/s).
 
 ## 12. Scope and limitations
 

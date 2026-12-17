@@ -160,3 +160,101 @@ def test_wine_loader_stays_pinned_to_ubuntu_wine_9(monkeypatch):
     absolute 9.0 loader path is load-bearing."""
     v = _adapter(monkeypatch, "per-run")
     assert v.WINE_LOADER == "/usr/lib/wine/wine"
+
+
+# --- where the two VARA installs live (SKYW_VARA_PREFIX_A / _B, 2026-12-16) -------
+# The pair of Wine prefixes was a fixed path. A second VARA version has to sit
+# beside the resident one, never replace it: other campaigns pin that binary.
+
+@pytest.fixture
+def vara_env(monkeypatch):
+    """Reload the adapter under chosen env; reload it clean again afterwards, so
+    a later test never inherits this one's prefixes."""
+    import skywave.adapters.vara as v
+
+    def load(**env):
+        for k in ("SKYW_VARA_LIFECYCLE", "SKYW_VARA_PREFIX_A", "SKYW_VARA_PREFIX_B"):
+            monkeypatch.delenv(k, raising=False)
+        for k, val in env.items():
+            monkeypatch.setenv(k, val)
+        return importlib.reload(v)
+
+    yield load
+    for k in ("SKYW_VARA_LIFECYCLE", "SKYW_VARA_PREFIX_A", "SKYW_VARA_PREFIX_B"):
+        monkeypatch.delenv(k, raising=False)
+    importlib.reload(v)
+
+
+def _fake_prefix(tmp_path, name, body=b"MZ fake"):
+    d = tmp_path / name / "drive_c" / "VARA"
+    d.mkdir(parents=True)
+    (d / "VARA.exe").write_bytes(body)
+    return str(tmp_path / name)
+
+
+def test_unset_prefixes_are_the_resident_pair(vara_env):
+    """Unset must stay the instrument every VARA corpus so far measured."""
+    v = vara_env()
+    assert v.VARA_PREFIXES == [("/home/spinkham/.wine32", 8300),
+                               ("/home/spinkham/.wine32B", 8310)]
+
+
+def test_both_prefixes_can_be_moved_and_keep_their_ports(vara_env, tmp_path):
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    v = vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    assert v.VARA_PREFIXES == [(a, 8300), (b, 8310)]
+
+
+def test_one_prefix_alone_is_refused(vara_env, tmp_path):
+    """One station from each install is a mixed-version link nobody asked for."""
+    a = _fake_prefix(tmp_path, "pa")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a)
+    assert "SKYW_VARA_PREFIX_B" in str(e.value)
+
+
+def test_a_prefix_without_vara_is_refused_by_name(vara_env, tmp_path):
+    a = _fake_prefix(tmp_path, "pa")
+    empty = str(tmp_path / "nothing-here")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=empty)
+    assert empty in str(e.value) and "VARA.exe" in str(e.value)
+
+
+def test_prefixes_with_a_persistent_lifecycle_are_refused(vara_env, tmp_path):
+    """Persistent VARA is launched by someone else, so the prefixes would name
+    an install that is not the one running."""
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_LIFECYCLE="persistent",
+                 SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    assert "persistent" in str(e.value)
+
+
+def test_each_launch_names_the_binary_it_runs(vara_env, tmp_path, capsys, monkeypatch):
+    """A row's log has to say which VARA ran: the checksum is the only identity a
+    closed binary has."""
+    import hashlib
+    a = _fake_prefix(tmp_path, "pa", b"version one")
+    b = _fake_prefix(tmp_path, "pb", b"version two")
+    v = vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    ad = v.VaraAdapter.__new__(v.VaraAdapter)
+    monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
+    monkeypatch.setattr(v.VaraAdapter, "_launch_one", lambda self, p, port: None)
+    ad._relaunch()
+    out = capsys.readouterr().out
+    assert f"VARA_BINARY a prefix={a} md5={hashlib.md5(b'version one').hexdigest()}" in out
+    assert f"VARA_BINARY b prefix={b} md5={hashlib.md5(b'version two').hexdigest()}" in out
+
+
+def test_a_missing_resident_binary_is_named_not_fatal(vara_env, capsys, monkeypatch):
+    """Unset prefixes on a box without VARA (this test box): the launch still
+    reports what it could not read, and the launch itself reports the failure."""
+    v = vara_env()
+    monkeypatch.setattr(v, "VARA_PREFIXES", [("/nonexistent/prefix-a", 8300),
+                                             ("/nonexistent/prefix-b", 8310)])
+    ad = v.VaraAdapter.__new__(v.VaraAdapter)
+    monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
+    monkeypatch.setattr(v.VaraAdapter, "_launch_one", lambda self, p, port: None)
+    ad._relaunch()
+    assert "VARA_BINARY a prefix=/nonexistent/prefix-a md5=unreadable" in capsys.readouterr().out

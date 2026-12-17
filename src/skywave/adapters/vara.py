@@ -29,6 +29,7 @@ sweep cell is only comparable to another at the same width.
 Run (with two VARA.exe instances already up on 8300/8310):
   skywave-sweep vara spec.json out.csv
 """
+import hashlib
 import os
 import re
 import select
@@ -75,8 +76,40 @@ if VARA_LIFECYCLE not in ("per-run", "persistent"):
 # MEASURED 2026-07-19 2/2). Do not "simplify" this to bare `wine`.
 WINE_LOADER = "/usr/lib/wine/wine"
 WINE_DLL_OVERRIDES = "mscoree=d;mshtml=d"      # kills the wine-mono/.NET popups
-VARA_PREFIXES = [("/home/spinkham/.wine32", 8300),
-                 ("/home/spinkham/.wine32B", 8310)]
+# Where the two installs live. SKYW_VARA_PREFIX_A / _B (2026-12-16) move BOTH
+# together, so a second VARA version can sit beside the resident one instead of
+# replacing it (other campaigns pin the resident binary). Unset = the resident pair,
+# the instrument every VARA corpus so far measured. Refused: one without the other
+# (a mixed-version link nobody asked for), a prefix with no VARA.exe in it, and
+# either under the persistent lifecycle (that VARA is launched by someone else, so
+# the prefixes would not name the install that is running).
+_RESIDENT_PREFIXES = ("/home/spinkham/.wine32", "/home/spinkham/.wine32B")
+
+
+def _vara_exe(prefix):
+    return os.path.join(prefix, "drive_c/VARA", "VARA.exe")
+
+
+def _prefixes_from_env():
+    names = ("SKYW_VARA_PREFIX_A", "SKYW_VARA_PREFIX_B")
+    got = [os.environ.get(n, "").strip() for n in names]
+    if not any(got):
+        return list(_RESIDENT_PREFIXES)
+    for n, other, val in zip(names, reversed(names), got):
+        if not val:
+            raise SystemExit(f"{other} is set but {n} is not: set both, so the "
+                             "two stations run the same install")
+    if VARA_LIFECYCLE != "per-run":
+        raise SystemExit(f"{names[0]}/{names[1]} need SKYW_VARA_LIFECYCLE=per-run: "
+                         f"under '{VARA_LIFECYCLE}' this adapter does not launch "
+                         "VARA, so the prefixes would not name what is running")
+    for n, val in zip(names, got):
+        if not os.path.isfile(_vara_exe(val)):
+            raise SystemExit(f"{n}={val}: no {_vara_exe(val)}")
+    return got
+
+
+VARA_PREFIXES = list(zip(_prefixes_from_env(), (8300, 8310)))
 VARA_START_TIMEOUT_S = 75.0                    # same ceiling as vara_up.py
 VARA_START_ATTEMPTS = 2                        # one retry: a cold wine start
                                                # occasionally loses a port race
@@ -151,7 +184,15 @@ class VaraAdapter(ModemAdapter):
     def _relaunch(self):
         self._kill_vara()
         self._launch_t0 = time.time()
-        for prefix, port in VARA_PREFIXES:
+        for station, (prefix, port) in zip("ab", VARA_PREFIXES):
+            # The checksum is the only identity a closed binary has: every launch
+            # names it, so a row's log says which VARA ran.
+            try:
+                with open(_vara_exe(prefix), "rb") as f:
+                    md5 = hashlib.md5(f.read()).hexdigest()
+            except OSError:
+                md5 = "unreadable"
+            print(f"  VARA_BINARY {station} prefix={prefix} md5={md5}", flush=True)
             self._launch_one(prefix, port)
         print(f"  VARA launched ({len(VARA_PREFIXES)} instances); readiness is "
               f"wait_ready's single open", flush=True)

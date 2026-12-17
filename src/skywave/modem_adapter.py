@@ -40,6 +40,7 @@ import statistics
 import subprocess as sp
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field, asdict
 
 import numpy as np
@@ -486,5 +487,22 @@ class ModemAdapter(abc.ABC):
 
 def run_adapter(adapter_cls, argv=None, env=None) -> int:
     """Convenience entry point: parse config, construct, run. An adapter's __main__ is
-    just `sys.exit(run_adapter(MyAdapter))`."""
-    return adapter_cls(AdapterConfig.from_env(argv=argv, env=env)).run()
+    just `sys.exit(run_adapter(MyAdapter))`.
+
+    A ValueError while parsing the config or constructing the adapter is a setting
+    that could not be read (a payload, SEED, or one of the adapter's own knobs
+    that is not a number). Nothing has been launched yet, and the same setting
+    would fail every later cell the same way, so it is a refusal: one
+    `<NAME>_CONFIG FAIL:` line and exit code 3, on which the runner stops with no
+    row. Left to propagate it would exit 1, a `fail` row per cell. The traceback
+    still goes to stderr. Other exception types, and anything out of run(), are
+    not known to be settings and propagate unchanged."""
+    try:
+        adapter = adapter_cls(AdapterConfig.from_env(argv=argv, env=env))
+    except ValueError as e:
+        traceback.print_exc()
+        sys.stderr.flush()
+        name = str(getattr(adapter_cls, "name", "modem")).upper()
+        print(f"{name}_CONFIG FAIL: {' '.join(str(e).split())}", flush=True)
+        return 3
+    return adapter.run()

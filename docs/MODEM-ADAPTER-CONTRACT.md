@@ -121,7 +121,11 @@ quotes that line, writes no row and stops the run. Any other way of dying on a b
 setting (a bare exception, exit 1) is scored as a `fail` or `fail_connect` row and the
 run carries on, so a refusal must use exit 3. A connect-window knob
 (`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) that cannot be read or is out of range is
-refused this way, with a `<MODEM>_CONNECT_WINDOW FAIL:` line.
+refused this way, with a `<MODEM>_CONNECT_WINDOW FAIL:` line. `run_adapter` also turns
+any `ValueError` raised while it parses the config or constructs your adapter into a
+`<MODEM>_CONFIG FAIL:` line and exit 3, so a knob your `__init__` reads with `float()`
+or `int()` needs nothing more. An adapter that reads a setting later, inside `run()`,
+must refuse it itself.
 
 ## 5. Adding your modem
 

@@ -85,6 +85,20 @@ below), and no chain needs naming:
 
 The legacy file is written by the same command run with `SIM_TX_CHAIN=legacy`.
 
+A launcher that calibrates before it starts a campaign should not work out for
+itself which chain a spec runs or what its gain file is called. It asks the tree:
+
+    python -m skywave.txgain_status <modem> <spec.json> [<spec.json> ...]
+
+It prints one JSON object: for each chain the cells run, the gain file
+`sweep_runner` will read, whether it is there, and what to change in the
+environment to calibrate that chain. It also lists cells that cannot run as
+written (an unknown chain name, `rig` named beside an FM port or a compliance
+switch). It reads and starts nothing. Run it with the campaign's environment
+and `BENCH_ROOT`. A tree older than this command fails with "No module named
+skywave.txgain_status"; such a tree has only the legacy file. The fields are
+listed at the top of `src/skywave/txgain_status.py`.
+
 `sweep_runner` reads the file for the chain each cell runs, including a cell that
 selects the chain through its spec `env` or a profile. A spec that uses `rig`
 anywhere with no `rig` calibration stops at load, before any cell runs; the runner

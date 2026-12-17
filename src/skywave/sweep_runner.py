@@ -309,31 +309,37 @@ def _station_gains(env):
     return found
 
 
-def calibration_command(modem, chain):
-    """The command that, run from THIS shell, calibrates `chain` for `modem`. The
-    calibration reads the shell's environment, never a spec's or a cell's, so the
-    command carries whatever that environment needs changed: an FM port or a
-    compliance switch turned off for rig (rig is refused beside either), a
-    per-station drive cleared (the calibration refuses to run with one), and the
-    chain's name unless the shell then resolves to it."""
+def calibration_env(chain):
+    """What THIS process's environment needs changed so that a calibration run
+    from it calibrates `chain`, as {name: value} in the order a command line
+    would give them. The calibration reads its process environment, never a
+    spec's or a cell's, so: a per-station drive cleared (the calibration refuses
+    to run with one), an FM port or a compliance switch turned off for rig (rig
+    is refused beside either), and the chain's name unless the environment then
+    resolves to it. calibration_command prints these; skywave.txgain_status
+    hands them to a launcher as data."""
     from skywave import txchain
-    sh, pre = dict(os.environ), []
+    sh, over = dict(os.environ), {}
     # The calibration will not run with a per-station drive in force. An empty
     # value switches one off, a profile's `[reverse] drive` included.
     for k in ("SIM_TXGAIN_A", "SIM_TXGAIN_B"):
         if any(g.startswith(k + "=") for g in _station_gains(sh)):
-            sh[k] = ""
-            pre.append(f"{k}=")
+            sh[k] = over[k] = ""
     if chain != "legacy":
         if txchain.fm_port_on(sh):
-            sh["SIM_FM_PORT"] = "off"
-            pre.append("SIM_FM_PORT=off")
+            sh["SIM_FM_PORT"] = over["SIM_FM_PORT"] = "off"
         if txchain.compliance_on(sh):
-            sh["SIM_COMPLIANCE"] = ""
-            pre.append("SIM_COMPLIANCE=")
+            sh["SIM_COMPLIANCE"] = over["SIM_COMPLIANCE"] = ""
     if resolved_tx_chain(sh) != chain:
-        pre.append(f"SIM_TX_CHAIN={chain}")
-    return " ".join(pre + [f"skywave-sweep --calibrate-pep-stressed {modem}"])
+        over["SIM_TX_CHAIN"] = chain
+    return over
+
+
+def calibration_command(modem, chain):
+    """The command that, run from THIS shell, calibrates `chain` for `modem`:
+    calibration_env's changes, then the calibration itself."""
+    return " ".join([f"{k}={v}" for k, v in calibration_env(chain).items()]
+                    + [f"skywave-sweep --calibrate-pep-stressed {modem}"])
 
 
 def _require_station_gains_declared(chain, env=None):

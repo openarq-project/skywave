@@ -240,7 +240,7 @@ def test_direction_ba_swaps_which_port_each_data_socket_opens(monkeypatch, sock_
 
 def test_direction_invalid_value_raises_at_construction(monkeypatch, sock_dir):
     monkeypatch.setenv("SKYW_DIRECTION", "sideways")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError, match="SKYW_DIRECTION"):
         _mk_adapter(monkeypatch, sock_dir)
 
 
@@ -289,7 +289,7 @@ def test_data_hold_is_a_noop_when_the_schedule_has_no_first_step(monkeypatch, so
 @pytest.mark.parametrize("bad", ["not-a-number", "-1", "-0.5"])
 def test_data_hold_bad_value_raises_at_construction(monkeypatch, sock_dir, bad):
     monkeypatch.setenv("SKYW_DATA_HOLD_AFTER_STEP_S", bad)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError, match="SKYW_DATA_HOLD_AFTER_STEP_S"):
         _mk_adapter(monkeypatch, sock_dir)
 
 
@@ -437,6 +437,41 @@ def test_close_wait_bad_value_refuses_the_run(monkeypatch, sock_dir, capsys, bad
     fails = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
     assert len(fails) == 1
     assert fails[0].startswith(f"ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S={bad!r}")
+
+
+@pytest.mark.parametrize("env,names", [
+    ({"SKYW_DIRECTION": "sideways"}, "SKYW_DIRECTION"),
+    ({"SKYW_DATA_HOLD_AFTER_STEP_S": "soon"}, "SKYW_DATA_HOLD_AFTER_STEP_S"),
+    ({"SKYW_DATA_HOLD_AFTER_STEP_S": "-1"}, "SKYW_DATA_HOLD_AFTER_STEP_S"),
+    ({"ARM_SETTLE_S": "briefly"}, "ARM_SETTLE_S='briefly'"),
+    ({"SKYW_SESSION": "any", "SKYW_DIRECTION": "ba"}, "SKYW_SESSION"),
+    ({"ARMSTRONG_ARGS_A": "--fm-airtime-ms 3600",
+      "ARMSTRONG_ARGS_B": "--fm-airtime-ms 2400"}, "--fm-airtime-ms"),
+])
+def test_every_setting_the_constructor_reads_refuses_the_run(monkeypatch, sock_dir,
+                                                              capsys, env, names):
+    """The eighteenth review: SKYW_DIRECTION and the data hold raised
+    RuntimeError, which the entry point lets through (exit 1, a failed row per
+    cell). The session direction and the per-station airtime were refused only
+    after the simulator was up. All are settings, known before anything
+    launches: exit 3 and one line naming the setting."""
+    from skywave.modem_adapter import run_adapter
+    for k in ("SKYW_DIRECTION", "SKYW_DATA_HOLD_AFTER_STEP_S", "ARM_SETTLE_S",
+              "SKYW_SESSION", "ARMSTRONG_ARGS", "ARMSTRONG_ARGS_A", "ARMSTRONG_ARGS_B",
+              "SKYW_CLOSE_WAIT_S"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("SIM_TRANSPORT", "sock")
+    monkeypatch.setenv("SIM_SOCK_DIR", sock_dir)
+
+    def no_run(self):
+        raise AssertionError("run() reached after a refused configuration")
+    monkeypatch.setattr(ArmstrongAdapter, "run", no_run)
+    assert run_adapter(ArmstrongAdapter, argv=["512", "60"], env=dict(os.environ)) == 3
+    fails = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1, fails
+    assert fails[0].startswith("ARMSTRONG_CONFIG FAIL: ") and names in fails[0]
 
 
 def test_runner_kill_pad_covers_the_default_close_wait(monkeypatch, sock_dir):

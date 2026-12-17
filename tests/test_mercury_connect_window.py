@@ -78,10 +78,12 @@ def test_a_bad_knob_exits_3_as_a_process(tmp_path):
     env["SKYW_MERCURY_ATTEMPT_S"] = "ninety"
     # this tree's package, not whichever skywave is installed
     env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.dirname(merc.__file__)))
-    code = ("from skywave.modem_adapter import AdapterConfig\n"
+    code = ("from skywave.modem_adapter import run_adapter\n"
             "from skywave.adapters import mercury as m\n"
             "m.MercuryAdapter._gate_provenance = lambda self: {}\n"
-            "m.MercuryAdapter(AdapterConfig.from_env(argv=['4096', '60'], env={}))\n")
+            "def no_run(self): raise AssertionError('run() reached')\n"
+            "m.MercuryAdapter.run = no_run\n"
+            "raise SystemExit(run_adapter(m.MercuryAdapter, argv=['4096', '60']))\n")
     r = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)

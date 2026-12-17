@@ -44,7 +44,10 @@ Output: one JSON object on one line of stdout, and nothing else.
 
 Exit 0 whenever the answer could be given: a missing gain file is data. Exit 2,
 with a message on stderr and nothing on stdout, for a wrong command line, an
-unknown modem or a spec that cannot be read.
+unknown modem, a spec that cannot be read, or a BENCH_ROOT sweep_runner cannot
+start in (a registry it cannot load, a logs directory it cannot make). Any
+other exit is a defect in this command; a launcher should not read it as an
+answer either.
 
 It reads; it starts no process and writes no file. (Importing sweep_runner
 makes BENCH_ROOT/logs; a directory that was not there before is removed again
@@ -199,6 +202,8 @@ def main(argv=None):
             try:
                 from skywave import sweep_runner as sr  # noqa: F401
             except SystemExit as e:           # e.g. a malformed adapters.json
+                raise StatusError(f"sweep_runner cannot start here: {e}") from None
+            except OSError as e:              # e.g. BENCH_ROOT/logs cannot be made
                 raise StatusError(f"sweep_runner cannot start here: {e}") from None
             answer = status(argv[0], argv[1:])
         finally:

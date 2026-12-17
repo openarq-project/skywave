@@ -421,6 +421,24 @@ def test_close_wait_bad_value_raises_at_construction(monkeypatch, sock_dir, bad)
         _mk_adapter(monkeypatch, sock_dir)
 
 
+@pytest.mark.parametrize("bad", ["soon", "-5"])
+def test_close_wait_bad_value_refuses_the_run(monkeypatch, sock_dir, capsys, bad):
+    """Through the entry point the runner uses: exit 3 and one FAIL: line, so the
+    run stops with no row, instead of exit 1 and a failed row per cell."""
+    from skywave.modem_adapter import run_adapter
+    monkeypatch.setenv("SKYW_CLOSE_WAIT_S", bad)
+    monkeypatch.setenv("SIM_TRANSPORT", "sock")
+    monkeypatch.setenv("SIM_SOCK_DIR", sock_dir)
+
+    def no_run(self):
+        raise AssertionError("run() reached after a refused configuration")
+    monkeypatch.setattr(ArmstrongAdapter, "run", no_run)
+    assert run_adapter(ArmstrongAdapter, argv=["512", "60"], env=dict(os.environ)) == 3
+    fails = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1
+    assert fails[0].startswith(f"ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S={bad!r}")
+
+
 def test_runner_kill_pad_covers_the_default_close_wait(monkeypatch, sock_dir):
     from skywave.sweep_runner import BUILTIN_ADAPTERS
     ad = _mk_adapter(monkeypatch, sock_dir)

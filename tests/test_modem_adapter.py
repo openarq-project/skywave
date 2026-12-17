@@ -139,3 +139,94 @@ def test_result_line_unmeasured_connect_not_parsed():
     assert sweep_runner.RES_CONN.search(line) is None
     assert "wall=-1.0s" in line
     assert sweep_runner.RES_WALL.search(line) is None
+
+
+# ---- a setting the adapter cannot read is a refusal, not a failed row ----------
+# run_adapter is every adapter's entry point. A ValueError while it parses the
+# config or constructs the adapter means a setting could not be honoured, and
+# nothing has been launched yet. Left to propagate, the process exits 1, which
+# sweep_runner scores as a `fail` row before going on to the next cell, where
+# the same setting fails the same way. The contract's refusal is exit 3 and one
+# `FAIL:` line.
+
+class _RunMustNotHappen(LoopbackAdapter):
+    def run(self):
+        raise AssertionError("run() reached after a refused configuration")
+
+
+def _refusal(out, name):
+    fails = [ln for ln in out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1, out
+    assert fails[0].startswith(f"{name}_CONFIG FAIL: "), fails[0]
+    return fails[0]
+
+
+def test_a_value_error_in_construction_is_exit_3(capsys):
+    class Bad(_RunMustNotHappen):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            raise ValueError("SKYW_SOME_KNOB='soon': not a number of seconds")
+
+    rc, out = _run_capture(Bad, ["64", "5"], {})
+    assert rc == 3
+    line = _refusal(out, "LOOPBACK")
+    assert "SKYW_SOME_KNOB='soon': not a number of seconds" in line
+    # the traceback still goes to stderr, for the case where it is a bug
+    assert "ValueError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv,env", [(["many", "5"], {}), (["64", "soon"], {}),
+                                      (["64", "5"], {"SEED": "x"}),
+                                      (["64", "5"], {"SKYW_PROGRESS_S": "often"})])
+def test_a_config_that_cannot_be_parsed_is_exit_3(argv, env):
+    rc, out = _run_capture(_RunMustNotHappen, argv, env)
+    assert rc == 3
+    _refusal(out, "LOOPBACK")
+
+
+def test_the_refusal_is_one_line_even_for_a_multi_line_message():
+    class Bad(_RunMustNotHappen):
+        def __init__(self, cfg):
+            raise ValueError("first\nsecond FAIL: third")
+
+    rc, out = _run_capture(Bad, ["64", "5"], {})
+    assert rc == 3
+    assert len(out.strip().splitlines()) == 1
+
+
+def test_only_construction_and_only_value_errors_are_refusals():
+    """A ValueError out of run() is not a configuration error (something ran),
+    and another exception type in construction is not known to be a setting:
+    both propagate as before."""
+    class RunRaises(LoopbackAdapter):
+        def run(self):
+            raise ValueError("mid-run")
+
+    with pytest.raises(ValueError, match="mid-run"):
+        _run_capture(RunRaises, ["64", "5"], {})
+
+    class Other(LoopbackAdapter):
+        def __init__(self, cfg):
+            raise RuntimeError("not a setting")
+
+    with pytest.raises(RuntimeError):
+        _run_capture(Other, ["64", "5"], {})
+
+
+def test_a_refusal_raised_by_the_adapter_itself_is_untouched():
+    """An adapter that already refuses with exit 3 and its own line keeps both."""
+    class Own(_RunMustNotHappen):
+        def __init__(self, cfg):
+            print("OWN_THING FAIL: said by the adapter", flush=True)
+            raise SystemExit(3)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), pytest.raises(SystemExit) as e:
+        run_adapter(Own, argv=["64", "5"], env={})
+    assert e.value.code == 3
+    assert buf.getvalue().strip() == "OWN_THING FAIL: said by the adapter"
+
+
+def test_a_good_config_still_runs():
+    rc, out = _run_capture(LoopbackAdapter, ["64", "5"], {})
+    assert rc == 0 and "FAIL:" not in out

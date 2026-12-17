@@ -1669,6 +1669,7 @@ def test_run_cell_row_carries_the_keying_of_its_own_sim_log(tmp_path, monkeypatc
                 f.write(_KEYED)
 
     cell = {"sigma": 0, "payload": 512, "timeout": 60}
+    _rig_calibrated(monkeypatch, tmp_path)      # the default chain needs its gain
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
@@ -1698,7 +1699,7 @@ def test_run_cell_reads_a_relative_sim_log_where_the_sim_wrote_it(tmp_path, monk
                 f.write(_KEYED)
 
     monkeypatch.chdir(elsewhere)
-    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(root))
+    _rig_calibrated(monkeypatch, root)          # sets BENCH_ROOT to root as well
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
@@ -1715,6 +1716,7 @@ def test_run_cell_reads_a_relative_sim_log_where_the_sim_wrote_it(tmp_path, monk
 
 def test_run_cell_row_without_a_sim_log_differs_only_by_four_blank_fields(
         tmp_path, monkeypatch):
+    _rig_calibrated(monkeypatch, tmp_path)
     row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512,
                                                  "timeout": 60})
     assert [row[c] for c in COLUMNS[-4:]] == ["", "", "", ""]

@@ -559,7 +559,7 @@ def test_older_corpus_check_reads_the_chain_the_rows_ran(tmp_path, monkeypatch):
     assert refuse(_corpus(tmp_path / "g8rig.csv", [{"rig_gen": "8", "tx_chain": "rig"}]),
                   unnamed) == []
     # gen-8 legacy rows, and rows from before the column existed: refused
-    for rows in ([{"rig_gen": "8", "tx_chain": "legacy"}], [{"rig_gen": "7", "tx_chain": ""}],
+    for rows in ([{"rig_gen": "8", "tx_chain": "legacy"}],
                  [{"rig_gen": "8.0", "tx_chain": "legacy"}]):
         with pytest.raises(SystemExit):
             refuse(_corpus(tmp_path / "old.csv", rows), unnamed)
@@ -684,3 +684,109 @@ def test_needs_rig_wording(capsys):
     cs = load_shipped(SIM_COMPLIANCE="1", SIM_PA_SIDEBAND="ssb")
     assert cs.build_channel_effects() == 2
     assert "this is a SIM_COMPLIANCE run" in capsys.readouterr().err
+
+
+# ====================================================== sixteenth review (Opus)
+# The last narrow read, 096cfc0..ac4b01d. Must-fix items only.
+def _corpus_without(path, drop, rows):
+    """A corpus whose HEADER lacks the columns in `drop` (a file started before
+    they existed)."""
+    import csv
+    from skywave.results_schema import COLUMNS
+    cols = [c for c in COLUMNS if c not in drop]
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, cols)
+        w.writeheader()
+        for r in rows:
+            w.writerow(dict.fromkeys(cols, "") | {"modem": "vara", "status": "ok"} | r)
+    return str(path)
+
+
+def test_blank_chain_in_a_file_with_the_column_is_a_row_that_never_ran(tmp_path, monkeypatch):
+    """The column and the rule "blank = the row never reached the simulator" came
+    in together, during generation 8. So a blank chain means legacy only in a file
+    whose header has no tx_chain column. Read as legacy everywhere, one failed row
+    in a generation-8 rig corpus refused the resume and advised SIM_TX_CHAIN=legacy,
+    which would have appended legacy rows to a rig corpus."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    unnamed = [{"sigma": 0}]
+    refuse = sr.refuse_default_chain_on_older_corpus
+    p = _corpus(tmp_path / "g8.csv", [{"rig_gen": "8", "tx_chain": "rig"},
+                                      {"rig_gen": "8", "tx_chain": "", "status": "fail_connect"},
+                                      {"rig_gen": "8", "tx_chain": "rig"}])
+    assert refuse(p, unnamed) == []
+    # and a failed row does not hide the legacy-only warning on a generation-9 file
+    p = _corpus(tmp_path / "g9.csv", [{"rig_gen": "9", "tx_chain": "legacy"},
+                                      {"rig_gen": "9", "tx_chain": ""}])
+    assert len(refuse(p, unnamed)) == 1
+    # a file from before the column: every row ran legacy
+    p = _corpus_without(tmp_path / "pre.csv", {"tx_chain"}, [{"rig_gen": "7"}])
+    with pytest.raises(SystemExit) as ei:
+        refuse(p, unnamed)
+    msg = str(ei.value)
+    # naming rig cannot work on such a file (open_corpus refuses it for want of
+    # the column), so the message must not offer it
+    assert "SIM_TX_CHAIN=legacy" in msg and "new file" in msg
+    assert "SIM_TX_CHAIN=rig" not in msg and "tx_chain column tells" not in msg
+    # a value that is not a finite number is not a traceback
+    p = _corpus(tmp_path / "inf.csv", [{"rig_gen": "inf", "tx_chain": "rig"},
+                                       {"rig_gen": "nan", "tx_chain": "rig"}])
+    assert refuse(p, unnamed) == []
+
+
+def test_calibration_command_clears_a_shell_station_drive(tmp_path, monkeypatch):
+    """The calibration refuses to run with a per-station drive in force, so the
+    command printed for a shell that has one must switch it off, or it is a
+    command that does nothing."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")
+    monkeypatch.setenv("SIM_TXGAIN_A", "0.4")
+    assert sr.calibration_command("vara", "legacy") == \
+        "SIM_TXGAIN_A= skywave-sweep --calibrate-pep-stressed vara"
+    monkeypatch.delenv("SIM_TXGAIN_A")
+    (tmp_path / "qrp.toml").write_text('[reverse]\ndrive = 0.6\n')
+    monkeypatch.setenv("SIM_PROFILE", "qrp.toml")
+    assert sr.calibration_command("vara", "rig") == \
+        "SIM_TXGAIN_B= SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep-stressed vara"
+    # and with those assignments applied, the calibration's own gate is satisfied
+    assert sr._station_gains(dict(os.environ, SIM_TXGAIN_B="")) == []
+
+
+def test_a_cells_own_station_drive_is_chosen_for_that_cells_chain(tmp_path, monkeypatch):
+    """A spec with a rig cell and an FM cell, each with its own per-station drive
+    in its `env`, and SKYW_TXGAIN_CHAIN=rig in the shell for the rig cell (it cannot
+    go in a cell's `env`, which takes SIM_* keys only). The legacy-side rule is
+    about a drive INHERITED from the shell; one the cell sets itself is its own."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    (tmp_path / "results" / "vara_txgain.rig.txt").write_text("1.1\n")
+    (tmp_path / "results" / "vara_txgain.txt").write_text("1.5\n")
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    cells = [{"sigma": 0, "env": {"SIM_TXGAIN_B": "0.3"}},
+             {"sigma": 0, "env": {"SIM_FM_PORT": "micspk", "SIM_TXGAIN_B": "0.8"}}]
+    assert set(sr.require_txgain_for_cells("vara", cells)) == {"rig", "legacy"}
+    # inherited from the shell: still refused, and the remedy offered is possible
+    monkeypatch.setenv("SIM_TXGAIN_B", "0.3")
+    fm = {"sigma": 0, "env": {"SIM_FM_PORT": "micspk"}}
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_for_cells("vara", [fm])
+    assert "SKYW_TXGAIN_CHAIN" not in str(ei.value).split("declared for")[0]
+    # the remedy: the cell blanks or replaces the drive in its own env
+    sr.require_txgain_for_cells("vara", [{"sigma": 0, "env": {"SIM_FM_PORT": "micspk",
+                                                              "SIM_TXGAIN_B": ""}}])
+    sr.require_txgain_for_cells("vara", [{"sigma": 0, "env": {"SIM_FM_PORT": "micspk",
+                                                              "SIM_TXGAIN_B": "0.8"}}])
+
+
+def test_main_prints_the_corpus_warning(tmp_path, monkeypatch, capsys):
+    from test_sweep_spec import _write_spec
+    sr = _spec_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(sr, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sr, "between_cell_cleanup", lambda: None)
+    monkeypatch.setattr(sr, "run_cell", lambda *a, **k: None)
+    monkeypatch.setattr(sr.time, "sleep", lambda s: None)
+    (tmp_path / "results" / "loopback_txgain.rig.txt").write_text("1.2\n")
+    spec = _write_spec(tmp_path, [{"sigma": 0, "payload": 512, "reps": 1}])
+    out = _corpus(tmp_path / "g9leg.csv", [{"rig_gen": "9", "tx_chain": "legacy"}])
+    monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, out, "t"])
+    sr.main()
+    assert "holds only legacy-chain rows" in capsys.readouterr().out

@@ -49,14 +49,50 @@ def test_budget_never_shrinks_below_the_old_150(no_gate, monkeypatch):
     assert _ad().connect_timeout_s == 150.0
 
 
-@pytest.mark.parametrize("a,n", [("0", ""), ("-5", ""), ("", "0"), ("x", "")])
-def test_bad_values_are_loud(no_gate, monkeypatch, a, n):
+@pytest.mark.parametrize("a,n", [("0", ""), ("-5", ""), ("", "0"), ("x", ""), ("", "x"), ("", "2.5"),
+                                 ("inf", ""), ("nan", ""), ("", "-1")])
+def test_bad_values_refuse_the_run(no_gate, monkeypatch, capsys, a, n):
+    """A knob the adapter cannot honour is a configuration error: exit 3 and one
+    FAIL: line, which the runner quotes before it stops. A bare ValueError exits
+    1, and the runner scores that as a failed row and carries on."""
     if a:
         monkeypatch.setenv("SKYW_MERCURY_ATTEMPT_S", a)
     if n:
         monkeypatch.setenv("SKYW_MERCURY_ATTEMPTS", n)
-    with pytest.raises(ValueError):
+    with pytest.raises(SystemExit) as e:
         _ad()
+    assert e.value.code == 3
+    fails = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1, fails
+    assert fails[0].startswith("MERCURY_CONNECT_WINDOW FAIL: ")
+    for knob, val in (("SKYW_MERCURY_ATTEMPT_S", a), ("SKYW_MERCURY_ATTEMPTS", n)):
+        if val:
+            assert f"{knob}={val!r}" in fails[0]
+
+
+def test_a_bad_knob_exits_3_as_a_process(tmp_path):
+    """The whole path the runner sees: the adapter's exit code and its one line."""
+    import os, subprocess, sys
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SIM_", "SKYW_"))}
+    env["SKYW_MERCURY_ATTEMPT_S"] = "ninety"
+    code = ("from skywave.modem_adapter import AdapterConfig\n"
+            "from skywave.adapters import mercury as m\n"
+            "m.MercuryAdapter._gate_provenance = lambda self: {}\n"
+            "m.MercuryAdapter(AdapterConfig.from_env(argv=['4096', '60'], env={}))\n")
+    r = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    assert "MERCURY_CONNECT_WINDOW FAIL: " in r.stdout
+    assert "Traceback" not in r.stderr
+
+
+def test_good_values_still_pass(no_gate, monkeypatch, capsys):
+    monkeypatch.setenv("SKYW_MERCURY_ATTEMPT_S", " 90.5 ")
+    monkeypatch.setenv("SKYW_MERCURY_ATTEMPTS", "4")
+    ad = _ad()
+    assert (ad.attempt_s, ad.attempts) == (90.5, 4)
+    assert "FAIL:" not in capsys.readouterr().out
 
 
 def test_short_kill_budget_fails_closed(no_gate, monkeypatch, capsys):

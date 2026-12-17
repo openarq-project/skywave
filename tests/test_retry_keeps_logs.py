@@ -39,7 +39,7 @@ def _drive(tmp_path, monkeypatch, outcomes, sim_log=None):
             for sfx in (".11", ".22"):
                 with open(env["NP_STATS"] + sfx, "w") as f:
                     json.dump({"n": 1000, "duty": 1.0, "act_rms": 5000.0 + n,
-                               "robust_peak": 20000}, f)
+                               "robust_peak": 20000, "tx_chain": "rig"}, f)
             self.stdout = iter([outcomes[n]])
             self.returncode = None
 
@@ -248,3 +248,84 @@ def test_retry_keeps_a_relative_sim_log_where_the_sim_wrote_it(tmp_path, monkeyp
     assert tuple(row[k] for k in _KEYS) == (1, 2, 0, 0.0)
     assert (elsewhere / "rel.sim.log").read_text() == "not this run's\n"
     assert not (elsewhere / "rel.sim.log.att0").exists()
+
+
+def test_retry_line_names_every_file_it_kept(tmp_path, monkeypatch, capsys):
+    _drive(tmp_path, monkeypatch, [NOCONN, OK])
+    line = [ln for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("    (connect-fail; retry 1/1")][0]
+    for name in (f"{BASE}.log.att0", f"{BASE}.sim.log.att0",
+                 f"{BASE}.npstats.11.att0", f"{BASE}.npstats.22.att0"):
+        assert name in line, line
+
+
+def test_retry_does_not_keep_a_sim_log_the_attempt_did_not_write(tmp_path, monkeypatch):
+    """A simulator log already at the path (an earlier run's, or the operator's
+    own SIM_LOG) is not this attempt's evidence: an attempt that fails before its
+    simulator opens the file must not move that file aside under its own name."""
+    stale = tmp_path / f"{BASE}.sim.log"
+    stale.write_text("an earlier run\n")
+    row = _drive_keyed(tmp_path, monkeypatch, [NOCONN, OK], [None, _SECOND])
+    assert row["status"] == "ok+retry"
+    assert not (tmp_path / f"{BASE}.sim.log.att0").exists()
+    assert (tmp_path / f"{BASE}.log.att0").exists()       # the row log is its own
+    assert tuple(row[k] for k in _KEYS) == (1, 2, 0, 0.0)
+
+
+def test_unkept_first_log_does_not_stand_in_for_a_silent_retry(tmp_path, monkeypatch):
+    """The log's signature is taken per attempt: when the first attempt's log
+    cannot be moved aside and the second writes none, the row is blank."""
+    real = os.rename
+
+    def boom(a, b):
+        if str(a).endswith(".sim.log"):
+            raise OSError("nope")
+        return real(a, b)
+
+    monkeypatch.setattr(sweep_runner.os, "rename", boom)
+    row = _drive_keyed(tmp_path, monkeypatch, [NOCONN, OK], [_FIRST, None])
+    assert row["status"] == "ok+retry"
+    assert tuple(row[k] for k in _KEYS) == ("", "", "", "")
+
+
+def test_relative_stats_dir_is_under_bench_root(tmp_path, monkeypatch):
+    """The simulator runs in BENCH_ROOT, so a relative NP_STATS_DIR is a directory
+    under it. The runner must hand over, remove, read and keep THOSE files, not
+    files of the same name where it was itself started."""
+    root, elsewhere = tmp_path / "bench", tmp_path / "elsewhere"
+    (root / "st").mkdir(parents=True); (elsewhere / "st").mkdir(parents=True)
+    mine = elsewhere / "st" / "loopback_s0_r0.11"
+    mine.write_text("not this run's")
+    for k in ("TXGAIN", "EQUAL_GAIN", "SIM_TX_CHAIN", "SIM_LOG"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
+    monkeypatch.setenv("NP_STATS_DIR", "st")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(root))
+    seen = []
+
+    class _Fake:
+        def __init__(self, argv, cwd=None, env=None, **kw):
+            seen.append(env["NP_STATS"])
+            for sfx in (".11", ".22"):
+                with open(os.path.join(cwd, env["NP_STATS"] + sfx), "w") as f:
+                    json.dump({"n": 1000, "duty": 1.0, "act_rms": 5000.0,
+                               "robust_peak": 20000, "tx_chain": "rig"}, f)
+            self.stdout = iter([OK])
+            self.returncode = None
+
+        def wait(self):
+            self.returncode = 0
+
+    monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(sweep_runner.sp, "run",
+                        lambda *a, **k: type("P", (), {"returncode": 1})())
+    monkeypatch.setattr(sweep_runner.sp, "Popen", _Fake)
+    with open(tmp_path / "row.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        row = sweep_runner.run_cell(
+            "loopback", {"sigma": 0, "payload": 512, "timeout": 60}, 0, w, f, "spec")
+    assert seen == [str(root / "st" / "loopback_s0_r0")]
+    assert row["act_rms"] not in ("", None)               # this run's statistics
+    assert mine.read_text() == "not this run's"           # the runner's own dir: untouched

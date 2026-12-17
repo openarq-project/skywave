@@ -14,6 +14,7 @@ import sys
 import time
 
 import numpy as np
+import pytest
 
 import skywave
 from conftest import REPO_ROOT, load_sim, make_link, feed, tone_block
@@ -172,7 +173,9 @@ def test_clock_virtual_requires_sock_transport(tmp_path):
     assert b"SIM_CLOCK=virt_time requires" in r.stderr
 
 
-def test_row_keying_columns_from_a_real_sim_log(sock_dir, tmp_path):
+@pytest.mark.parametrize("chain", [{}, {"SIM_TX_CHAIN": "legacy"}],
+                         ids=["default-chain", "legacy-chain"])
+def test_row_keying_columns_from_a_real_sim_log(sock_dir, tmp_path, chain):
     """The results row's keying columns (sweep_runner.keying_cols) read the
     simulator's own log, so this drives a real simulator and parses what it
     wrote: the banner and the [ptt]/[collision] lines in their real format.
@@ -184,8 +187,8 @@ def test_row_keying_columns_from_a_real_sim_log(sock_dir, tmp_path):
     check reads the other station's flag from the block before and logs a
     zero-length episode (thirteenth review, Opus). The row does not count it."""
     from skywave import sweep_runner
-    cs = load_sim(SIGMA=0, SEED=777, SIM_HALF_DUPLEX=1, SIM_PTT=1)
-    sim = start_sim(sock_dir, SIGMA=0, SIM_HALF_DUPLEX=1, SIM_PTT=1)
+    cs = load_sim(SIGMA=0, SEED=777, SIM_HALF_DUPLEX=1, SIM_PTT=1, **chain)
+    sim = start_sim(sock_dir, SIGMA=0, SIM_HALF_DUPLEX=1, SIM_PTT=1, **chain)
     a_on = set(range(0, 4)) | {16, 17}
     b_on = set(range(2, 6)) | {14, 15}
     try:
@@ -210,6 +213,9 @@ def test_row_keying_columns_from_a_real_sim_log(sock_dir, tmp_path):
     log.write_bytes(err)
     text = err.decode(errors="replace")
     assert text.count("[ptt]") == 8, text            # two bursts each, key + unkey
+    assert "end dur=0.000" in text, text             # the episode the row must drop
+    # Under SIM_PTT the columns follow the modems' keying flags, so they are the
+    # same on both chains (the rig chain's later signal does not move them).
     got = sweep_runner.keying_cols(str(log))
     two_blocks = round(2 * cs.BLOCK / cs.FS, 3)
     assert got == {"a_bursts": 2, "b_bursts": 2, "collisions": 1,

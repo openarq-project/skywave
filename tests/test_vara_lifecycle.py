@@ -13,6 +13,9 @@ These tests pin the CONTRACT, not the wine mechanics: no VARA is launched here.
 Run:  cd skywave && python3 -m pytest tests/test_vara_lifecycle.py -q
 """
 import importlib
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -44,8 +47,9 @@ def test_a_typo_is_a_loud_error_not_a_silent_default(monkeypatch):
     how an arm ends up not being the arm you think it is."""
     monkeypatch.setenv("SKYW_VARA_LIFECYCLE", "persistant")   # sic
     import skywave.adapters.vara as v
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as e:
         importlib.reload(v)
+    assert e.value.code == 3      # a configuration error: the runner stops, no row
 
 
 def test_per_run_kills_vara_in_preclean_and_teardown(monkeypatch):
@@ -185,6 +189,16 @@ def vara_env(monkeypatch):
     importlib.reload(v)
 
 
+def _refused(e, capsys, *words):
+    """A refusal is a configuration error, not a result: exit code 3 (the runner
+    stops and writes no row) and ONE `FAIL:` line, which the runner quotes."""
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
+    assert e.value.code == 3, e.value.code
+    assert len(lines) == 1, lines
+    assert all(w in lines[0] for w in words), lines[0]
+    return True
+
+
 def _fake_prefix(tmp_path, name, body=b"MZ fake"):
     d = tmp_path / name / "drive_c" / "VARA"
     d.mkdir(parents=True)
@@ -205,30 +219,78 @@ def test_both_prefixes_can_be_moved_and_keep_their_ports(vara_env, tmp_path):
     assert v.VARA_PREFIXES == [(a, 8300), (b, 8310)]
 
 
-def test_one_prefix_alone_is_refused(vara_env, tmp_path):
+def test_one_prefix_alone_is_refused(vara_env, tmp_path, capsys):
     """One station from each install is a mixed-version link nobody asked for."""
     a = _fake_prefix(tmp_path, "pa")
     with pytest.raises(SystemExit) as e:
         vara_env(SKYW_VARA_PREFIX_A=a)
-    assert "SKYW_VARA_PREFIX_B" in str(e.value)
+    assert _refused(e, capsys, "SKYW_VARA_PREFIX_B")
 
 
-def test_a_prefix_without_vara_is_refused_by_name(vara_env, tmp_path):
+def test_a_prefix_without_vara_is_refused_by_name(vara_env, tmp_path, capsys):
     a = _fake_prefix(tmp_path, "pa")
     empty = str(tmp_path / "nothing-here")
     with pytest.raises(SystemExit) as e:
         vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=empty)
-    assert empty in str(e.value) and "VARA.exe" in str(e.value)
+    assert _refused(e, capsys, empty, "VARA.exe")
 
 
-def test_prefixes_with_a_persistent_lifecycle_are_refused(vara_env, tmp_path):
+def test_prefixes_with_a_persistent_lifecycle_are_refused(vara_env, tmp_path, capsys):
     """Persistent VARA is launched by someone else, so the prefixes would name
     an install that is not the one running."""
     a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
     with pytest.raises(SystemExit) as e:
         vara_env(SKYW_VARA_LIFECYCLE="persistent",
                  SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
-    assert "persistent" in str(e.value)
+    assert _refused(e, capsys, "persistent")
+
+
+def test_a_relative_prefix_is_refused(vara_env, tmp_path, capsys, monkeypatch):
+    """Wine takes only an absolute WINEPREFIX. A relative one used to pass the
+    VARA.exe check (resolved against the adapter's directory), print a checksum,
+    and then never listen: a configuration error scored as a connect failure."""
+    _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A="pa", SKYW_VARA_PREFIX_B="pb")
+    assert _refused(e, capsys, "SKYW_VARA_PREFIX_A=pa", "absolute")
+
+
+def test_one_prefix_for_both_stations_is_refused(vara_env, tmp_path, capsys):
+    """Each install carries its own command port: the same prefix twice is two
+    instances on one port, and every row a connect failure."""
+    a = _fake_prefix(tmp_path, "pa")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=a + "/")
+    assert _refused(e, capsys, "same")
+
+
+def test_a_prefix_with_a_space_is_refused(vara_env, tmp_path, capsys):
+    """`VARA_BINARY <station> prefix=<path> md5=<sum>` is read back by field."""
+    a, b = _fake_prefix(tmp_path, "p a"), _fake_prefix(tmp_path, "pb")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    assert _refused(e, capsys, "SKYW_VARA_PREFIX_A", "space")
+
+
+def test_a_trailing_slash_names_the_same_prefix(vara_env, tmp_path):
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    v = vara_env(SKYW_VARA_PREFIX_A=a + "/", SKYW_VARA_PREFIX_B=b)
+    assert v.VARA_PREFIXES == [(a, 8300), (b, 8310)]
+
+
+def test_a_refused_prefix_exits_3_from_the_adapter_process(tmp_path):
+    """What the runner sees: the adapter is a child process, and only exit 3
+    stops the run without a row (exit 1 was scored `fail`, cell after cell)."""
+    import skywave
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SIM_", "SKYW_"))}
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(skywave.__file__))
+    env["SKYW_VARA_PREFIX_A"] = _fake_prefix(tmp_path, "pa")
+    r = subprocess.run([sys.executable, "-c", "import skywave.adapters.vara"],
+                       env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    assert "FAIL:" in r.stdout and "SKYW_VARA_PREFIX_B" in r.stdout
 
 
 def test_each_launch_names_the_binary_it_runs(vara_env, tmp_path, capsys, monkeypatch):
@@ -245,6 +307,35 @@ def test_each_launch_names_the_binary_it_runs(vara_env, tmp_path, capsys, monkey
     out = capsys.readouterr().out
     assert f"VARA_BINARY a prefix={a} md5={hashlib.md5(b'version one').hexdigest()}" in out
     assert f"VARA_BINARY b prefix={b} md5={hashlib.md5(b'version two').hexdigest()}" in out
+    # two different binaries are a mixed-version link: allowed, and said aloud
+    assert out.count("VARA_BINARY_MIXED") == 1
+
+
+def test_one_version_in_both_prefixes_is_not_called_mixed(vara_env, tmp_path, capsys,
+                                                          monkeypatch):
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    v = vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    ad = v.VaraAdapter.__new__(v.VaraAdapter)
+    monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
+    monkeypatch.setattr(v.VaraAdapter, "_launch_one", lambda self, p, port: None)
+    ad._relaunch()
+    assert "VARA_BINARY_MIXED" not in capsys.readouterr().out
+
+
+def test_both_binaries_are_named_before_either_is_launched(vara_env, tmp_path, capsys,
+                                                           monkeypatch):
+    """Reading and summing a binary takes time. Done between the two launches it
+    would start station B later than it started before the line existed."""
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    v = vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    ad = v.VaraAdapter.__new__(v.VaraAdapter)
+    monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
+    monkeypatch.setattr(v.VaraAdapter, "_launch_one",
+                        lambda self, p, port: print(f"LAUNCH {port}"))
+    ad._relaunch()
+    lines = [ln.split()[0] + " " + ln.split()[1] for ln in capsys.readouterr().out.splitlines()
+             if ln.split()[:1] in (["VARA_BINARY"], ["LAUNCH"])]
+    assert lines == ["VARA_BINARY a", "VARA_BINARY b", "LAUNCH 8300", "LAUNCH 8310"]
 
 
 def test_a_missing_resident_binary_is_named_not_fatal(vara_env, capsys, monkeypatch):

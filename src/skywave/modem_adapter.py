@@ -509,8 +509,10 @@ def run_adapter(adapter_cls, argv=None, env=None) -> int:
 
     A modem pin that is not met, or provenance that cannot be established
     (modem_provenance), is the same kind of refusal for every adapter: `FAIL:`
-    and the gate's own text (a header, then one `- problem` line each), exit 3,
-    no traceback. Only mercury's __main__ used to catch these.
+    and the gate's own text (for a pin violation a header, then one `- problem`
+    line each; one line otherwise), exit 3, no traceback. Only mercury's
+    __main__ used to catch these, and it printed to stderr; the runner reads the
+    two streams as one.
 
     Other exception types, and anything out of run(), are not known to be
     settings and propagate unchanged."""

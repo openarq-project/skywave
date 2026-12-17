@@ -447,6 +447,9 @@ def test_close_wait_bad_value_refuses_the_run(monkeypatch, sock_dir, capsys, bad
     ({"SKYW_SESSION": "any", "SKYW_DIRECTION": "ba"}, "SKYW_SESSION"),
     ({"ARMSTRONG_ARGS_A": "--fm-airtime-ms 3600",
       "ARMSTRONG_ARGS_B": "--fm-airtime-ms 2400"}, "--fm-airtime-ms"),
+    # an unbalanced quote: shlex's own text ("No closing quotation") names nothing
+    ({"ARMSTRONG_ARGS": '--fm-class "open'}, "ARMSTRONG_ARGS="),
+    ({"ARMSTRONG_ARGS_B": "--fm-class 'repeater"}, "ARMSTRONG_ARGS_B="),
 ])
 def test_every_setting_the_constructor_reads_refuses_the_run(monkeypatch, sock_dir,
                                                               capsys, env, names):

@@ -127,8 +127,9 @@ any `ValueError` raised while it parses the config or constructs your adapter in
 raised there into `FAIL:` and exit 3. So a knob your `__init__` reads with `float()` or
 `int()` is refused with nothing more, though the bare error text does not name the knob:
 catch it and raise a `ValueError` that does. Raise `ValueError`, not another type, for a
-value that is readable but not allowed; any other exception out of `__init__` still
-exits 1. An adapter that reads a setting later, inside `run()`, must refuse it itself
+value that is readable but not allowed; an exception of any other type out of `__init__`
+(apart from the pin gate's own, above) still exits 1. An adapter that reads a setting
+later, inside `run()`, must refuse it itself
 (print the `FAIL:` line, `raise SystemExit(3)`).
 
 ## 5. Adding your modem

@@ -1557,7 +1557,7 @@ def test_a_pin_refusal_is_named_too(tmp_path, monkeypatch):
 
 def test_a_real_pin_violation_names_the_mismatch_and_the_log(tmp_path, monkeypatch, repo):
     """A real pin violation is several lines (modem_provenance.gate; printed by
-    adapters/mercury.py on its exit-3 path): a header, one "  - problem" line
+    modem_adapter.run_adapter on its exit-3 path): a header, one "  - problem" line
     each, a blank line and the override hint. The header alone does not say what
     failed to match (thirteenth review, Opus, 5d2412d)."""
     from skywave.modem_provenance import PinViolation, gate

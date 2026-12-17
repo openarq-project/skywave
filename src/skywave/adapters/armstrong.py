@@ -100,9 +100,10 @@ class ArmstrongAdapter(ModemAdapter):
         self._linked, self._down, self._eof = set(), set(), set()
         # Orderly-close bound (teardown_stations), validated here so a bad value
         # is refused at construction (run_adapter: exit 3, the run stops), not
-        # met inside the run's `finally`. Every setting this constructor cannot
-        # honour raises ValueError for that reason; another exception type would
-        # exit 1 and be scored as a failed row per cell.
+        # met inside the run's `finally`. The settings checked below raise
+        # ValueError for that reason: a RuntimeError here would exit 1 and be
+        # scored as a failed row per cell. (The connect window and the pin gate
+        # above refuse by themselves, also with exit 3.)
         _cw = os.environ.get("SKYW_CLOSE_WAIT_S", "").strip()
         try:
             self.close_wait_s = float(_cw) if _cw else 120.0
@@ -204,9 +205,15 @@ class ArmstrongAdapter(ModemAdapter):
         (`--fm-airtime-ms`) is rejected here when the per-station lists
         disagree: a mismatched pair cannot connect and the row would record
         a silent failed connect instead of a launch error."""
-        common = shlex.split(os.environ.get("ARMSTRONG_ARGS", ""))
-        per = shlex.split(os.environ.get(f"ARMSTRONG_ARGS_{station.upper()}", ""))
-        return common + per
+        out = []
+        for name in ("ARMSTRONG_ARGS", f"ARMSTRONG_ARGS_{station.upper()}"):
+            text = os.environ.get(name, "")
+            try:
+                out += shlex.split(text)
+            except ValueError as e:      # an unbalanced quote
+                raise ValueError(f"{name}={text!r}: cannot be split into "
+                                 f"arguments ({e})") from None
+        return out
 
     @staticmethod
     def _flag_value(args, flag):

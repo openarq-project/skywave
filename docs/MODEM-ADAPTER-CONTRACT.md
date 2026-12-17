@@ -119,8 +119,18 @@ not match, a hard kill too short for the connect window, a knob it cannot honour
 prints one line carrying `FAIL:` or `KILL_BUDGET_SHORT`; on a sweep cell sweep_runner
 quotes that line, writes no row and stops the run. Any other way of dying on a bad
 setting (a bare exception, exit 1) is scored as a `fail` or `fail_connect` row and the
-run carries on, so a refusal must use exit 3. Known gap (2026-12-17): a malformed
-connect-window knob (`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) still raises and exits 1.
+run carries on, so a refusal must use exit 3. A connect-window knob
+(`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) that cannot be read or is out of range is
+refused this way, with a `<MODEM>_CONNECT_WINDOW FAIL:` line. `run_adapter` also turns
+any `ValueError` raised while it parses the config or constructs your adapter into a
+`<MODEM>_CONFIG FAIL:` line and exit 3, and a pin violation or unresolvable provenance
+raised there into `FAIL:` and exit 3. So a knob your `__init__` reads with `float()` or
+`int()` is refused with nothing more, though the bare error text does not name the knob:
+catch it and raise a `ValueError` that does. Raise `ValueError`, not another type, for a
+value that is readable but not allowed; an exception of any other type out of `__init__`
+(apart from the pin gate's own, above) still exits 1. An adapter that reads a setting
+later, inside `run()`, must refuse it itself
+(print the `FAIL:` line, `raise SystemExit(3)`).
 
 ## 5. Adding your modem
 

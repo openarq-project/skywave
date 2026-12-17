@@ -33,12 +33,14 @@ adapters/example.py -- copy it as a starting point.
 """
 import abc
 import json
+import math
 import os
 import signal
 import statistics
 import subprocess as sp
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field, asdict
 
 import numpy as np
@@ -79,17 +81,26 @@ class AdapterConfig:
 
         def g(k, d):
             return (e.get(k, d) or d).strip()
+
+        def num(kind, what, text):
+            # a refusal has to say which setting it was (run_adapter prints it)
+            try:
+                return kind(text)
+            except ValueError:
+                raise ValueError(f"{what}{text!r}: not "
+                                 + ("a whole number" if kind is int else "a number")
+                                 ) from None
         return cls(
-            payload_bytes=int(argv[0]) if len(argv) > 0 else 4096,
-            timeout_s=float(argv[1]) if len(argv) > 1 else 120.0,
+            payload_bytes=num(int, "payload size ", argv[0]) if len(argv) > 0 else 4096,
+            timeout_s=num(float, "timeout ", argv[1]) if len(argv) > 1 else 120.0,
             sigma=g("SIGMA", "0"),
             txgain=g("TXGAIN", "1.0"),
-            seed=int(g("SEED", "1234") or "1234"),
+            seed=num(int, "SEED=", g("SEED", "1234") or "1234"),
             np_stats=g("NP_STATS", ""),
             half_duplex=g("SIM_HALF_DUPLEX", "0") == "1",
             ptt=g("SIM_PTT", "0") == "1",
             watterson=g("SIM_WATTERSON", "off"),
-            progress_s=float(g("SKYW_PROGRESS_S", "0") or "0"),
+            progress_s=num(float, "SKYW_PROGRESS_S=", g("SKYW_PROGRESS_S", "0") or "0"),
             session=g("SKYW_SESSION", ""),
             env=e,
         )
@@ -175,18 +186,31 @@ class ModemAdapter(abc.ABC):
     def _connect_window_from_env(self):
         """SKYW_<NAME>_ATTEMPT_S / SKYW_<NAME>_ATTEMPTS: the per-attempt CONNECT window
         and attempt count (first Mercury, 2026-10-17; armstrong and VARA 2026-10-19,
-        whose deep floors the fixed window censored). Loud on a bad value; silent, and
-        the instrument unchanged, when neither is set."""
+        whose deep floors the fixed window censored). Silent, and the instrument
+        unchanged, when neither is set.
+
+        A value that cannot be read or is out of range is a configuration error:
+        one `<NAME>_CONNECT_WINDOW FAIL:` line and exit 3, which the runner quotes
+        before it stops with no row. It used to raise ValueError, which exits 1:
+        the runner scored that as a failed row and went on to the next cell."""
         up = self.name.upper()
         a = os.environ.get(f"SKYW_{up}_ATTEMPT_S", "").strip()
         n = os.environ.get(f"SKYW_{up}_ATTEMPTS", "").strip()
         if not a and not n:
             return
-        self.attempt_s = float(a) if a else self.attempt_s
-        self.attempts = int(n) if n else self.attempts
-        if not (self.attempt_s > 0 and self.attempts >= 1):
-            raise ValueError(f"SKYW_{up}_ATTEMPT_S={a!r} / SKYW_{up}_ATTEMPTS={n!r}: "
-                             "need a window > 0 and at least 1 attempt")
+        try:
+            attempt_s = float(a) if a else self.attempt_s
+            attempts = int(n) if n else self.attempts
+            ok = math.isfinite(attempt_s) and attempt_s > 0 and attempts >= 1
+        except ValueError:
+            ok = False
+        if not ok:
+            said = " / ".join(f"SKYW_{up}_{k}={v!r}"
+                              for k, v in (("ATTEMPT_S", a), ("ATTEMPTS", n)) if v)
+            print(f"{up}_CONNECT_WINDOW FAIL: {said}: need a window in seconds "
+                  f"above 0 and a whole number of attempts, at least 1", flush=True)
+            raise SystemExit(3)
+        self.attempt_s, self.attempts = attempt_s, attempts
         # Each failed attempt costs its window plus the ABORT/LISTEN pause; the budget
         # never shrinks below the adapter's own default.
         self.connect_timeout_s = max(type(self).connect_timeout_s,
@@ -472,5 +496,36 @@ class ModemAdapter(abc.ABC):
 
 def run_adapter(adapter_cls, argv=None, env=None) -> int:
     """Convenience entry point: parse config, construct, run. An adapter's __main__ is
-    just `sys.exit(run_adapter(MyAdapter))`."""
-    return adapter_cls(AdapterConfig.from_env(argv=argv, env=env)).run()
+    just `sys.exit(run_adapter(MyAdapter))`.
+
+    A ValueError while parsing the config or constructing the adapter is a setting
+    that could not be read (a payload, SEED, or one of the adapter's own knobs
+    that is not a number). Nothing has been launched yet, and the same setting
+    would fail every later cell the same way, so it is a refusal: one
+    `<NAME>_CONFIG FAIL:` line and exit code 3, on which the runner stops with no
+    row. Left to propagate it would exit 1, a `fail` row per cell. The traceback
+    follows on stderr, AFTER the line: the runner reads both streams merged and
+    quotes the first line carrying `FAIL:`, and a traceback echoes the message.
+
+    A modem pin that is not met, or provenance that cannot be established
+    (modem_provenance), is the same kind of refusal for every adapter: `FAIL:`
+    and the gate's own text (for a pin violation a header, then one `- problem`
+    line each; one line otherwise), exit 3, no traceback. Only mercury's
+    __main__ used to catch these, and it printed to stderr; the runner reads the
+    two streams as one.
+
+    Other exception types, and anything out of run(), are not known to be
+    settings and propagate unchanged."""
+    from skywave.modem_provenance import PinViolation, ProvenanceError
+    try:
+        adapter = adapter_cls(AdapterConfig.from_env(argv=argv, env=env))
+    except (PinViolation, ProvenanceError) as e:
+        print(f"FAIL: {e}", flush=True)
+        return 3
+    except ValueError as e:
+        name = str(getattr(adapter_cls, "name", "modem")).upper()
+        print(f"{name}_CONFIG FAIL: {' '.join(str(e).split())}", flush=True)
+        traceback.print_exc()
+        sys.stderr.flush()
+        return 3
+    return adapter.run()

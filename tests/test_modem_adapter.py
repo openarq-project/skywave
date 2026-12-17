@@ -139,3 +139,170 @@ def test_result_line_unmeasured_connect_not_parsed():
     assert sweep_runner.RES_CONN.search(line) is None
     assert "wall=-1.0s" in line
     assert sweep_runner.RES_WALL.search(line) is None
+
+
+# ---- a setting the adapter cannot read is a refusal, not a failed row ----------
+# run_adapter is every adapter's entry point. A ValueError while it parses the
+# config or constructs the adapter means a setting could not be honoured, and
+# nothing has been launched yet. Left to propagate, the process exits 1, which
+# sweep_runner scores as a `fail` row before going on to the next cell, where
+# the same setting fails the same way. The contract's refusal is exit 3 and one
+# `FAIL:` line.
+
+class _RunMustNotHappen(LoopbackAdapter):
+    def run(self):
+        raise AssertionError("run() reached after a refused configuration")
+
+
+def _refusal(out, name):
+    fails = [ln for ln in out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1, out
+    assert fails[0].startswith(f"{name}_CONFIG FAIL: "), fails[0]
+    return fails[0]
+
+
+def test_a_value_error_in_construction_is_exit_3(capsys):
+    class Bad(_RunMustNotHappen):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            raise ValueError("SKYW_SOME_KNOB='soon': not a number of seconds")
+
+    rc, out = _run_capture(Bad, ["64", "5"], {})
+    assert rc == 3
+    line = _refusal(out, "LOOPBACK")
+    assert "SKYW_SOME_KNOB='soon': not a number of seconds" in line
+    # the traceback still goes to stderr, for the case where it is a bug
+    assert "ValueError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv,env", [(["many", "5"], {}), (["64", "soon"], {}),
+                                      (["64", "5"], {"SEED": "x"}),
+                                      (["64", "5"], {"SKYW_PROGRESS_S": "often"})])
+def test_a_config_that_cannot_be_parsed_is_exit_3(argv, env):
+    rc, out = _run_capture(_RunMustNotHappen, argv, env)
+    assert rc == 3
+    _refusal(out, "LOOPBACK")
+
+
+def test_the_refusal_is_one_line_even_for_a_multi_line_message():
+    class Bad(_RunMustNotHappen):
+        def __init__(self, cfg):
+            raise ValueError("first\nsecond FAIL: third")
+
+    rc, out = _run_capture(Bad, ["64", "5"], {})
+    assert rc == 3
+    assert len(out.strip().splitlines()) == 1
+
+
+def test_only_construction_and_only_value_errors_are_refusals():
+    """A ValueError out of run() is not a configuration error (something ran),
+    and another exception type in construction is not known to be a setting:
+    both propagate as before."""
+    class RunRaises(LoopbackAdapter):
+        def run(self):
+            raise ValueError("mid-run")
+
+    with pytest.raises(ValueError, match="mid-run"):
+        _run_capture(RunRaises, ["64", "5"], {})
+
+    class Other(LoopbackAdapter):
+        def __init__(self, cfg):
+            raise RuntimeError("not a setting")
+
+    with pytest.raises(RuntimeError):
+        _run_capture(Other, ["64", "5"], {})
+
+
+def test_a_refusal_raised_by_the_adapter_itself_is_untouched():
+    """An adapter that already refuses with exit 3 and its own line keeps both."""
+    class Own(_RunMustNotHappen):
+        def __init__(self, cfg):
+            print("OWN_THING FAIL: said by the adapter", flush=True)
+            raise SystemExit(3)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), pytest.raises(SystemExit) as e:
+        run_adapter(Own, argv=["64", "5"], env={})
+    assert e.value.code == 3
+    assert buf.getvalue().strip() == "OWN_THING FAIL: said by the adapter"
+
+
+def test_a_good_config_still_runs():
+    rc, out = _run_capture(LoopbackAdapter, ["64", "5"], {})
+    assert rc == 0 and "FAIL:" not in out
+
+
+# ---- the eighteenth review (Opus, main..1b77633) ------------------------------
+
+def _merged_output(code, tmp_path):
+    """Run `code` the way sweep_runner runs an adapter: unbuffered, stderr merged
+    into stdout. Returns (exit code, the lines in the order the runner reads)."""
+    import os, subprocess, sys
+    import skywave
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SIM_", "SKYW_"))}
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(skywave.__file__))
+    r = subprocess.run([sys.executable, "-u", "-c", code], env=env, cwd=str(tmp_path),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                       timeout=60)
+    return r.returncode, r.stdout.splitlines()
+
+
+def test_the_runner_reads_the_refusal_before_the_traceback(tmp_path):
+    """sweep_runner merges the adapter's stderr into its stdout and quotes the
+    FIRST line carrying FAIL:. The traceback echoes the exception text, so a
+    message that itself says FAIL: must not come first."""
+    code = ("from skywave.modem_adapter import run_adapter\n"
+            "from skywave.adapters.example import LoopbackAdapter\n"
+            "class Bad(LoopbackAdapter):\n"
+            "    def __init__(self, cfg):\n"
+            "        raise ValueError('first\\nsecond FAIL: third')\n"
+            "raise SystemExit(run_adapter(Bad, argv=['64', '5'], env={}))\n")
+    rc, lines = _merged_output(code, tmp_path)
+    assert rc == 3, lines
+    first = next(ln for ln in lines if "FAIL:" in ln)
+    assert first.startswith("LOOPBACK_CONFIG FAIL: first second FAIL: third"), lines
+    assert any("Traceback" in ln for ln in lines)       # still there, after it
+
+
+@pytest.mark.parametrize("argv,env,names", [
+    (["many", "5"], {}, "payload size 'many'"),
+    (["64", "soon"], {}, "timeout 'soon'"),
+    (["64", "5"], {"SEED": "x"}, "SEED='x'"),
+    (["64", "5"], {"SKYW_PROGRESS_S": "often"}, "SKYW_PROGRESS_S='often'")])
+def test_the_refusal_names_the_setting(argv, env, names):
+    """`invalid literal for int()` alone sends the operator to the log to learn
+    which setting it was."""
+    rc, out = _run_capture(_RunMustNotHappen, argv, env)
+    assert rc == 3
+    assert names in _refusal(out, "LOOPBACK")
+
+
+def test_a_pin_violation_at_construction_is_exit_3_for_every_adapter(capsys):
+    """Only mercury's __main__ caught a pin violation; armstrong, ardop, modem73
+    and freedata raised it out of the entry point: exit 1, a failed row per
+    cell, on a binary the pin says must not be measured."""
+    from skywave.modem_provenance import PinViolation, ProvenanceError
+
+    class Pinned(_RunMustNotHappen):
+        def __init__(self, cfg):
+            raise PinViolation("loopback pin gate FAILED:\n  - wrong commit\n"
+                               "  - dirty tree\n\nSet LOOPBACK_PIN_OVERRIDE=1 "
+                               "to run anyway")
+
+    rc, out = _run_capture(Pinned, ["64", "5"], {})
+    assert rc == 3
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    # the shape run_cell reads: the header, then one "- problem" line each
+    assert lines[:3] == ["FAIL: loopback pin gate FAILED:", "- wrong commit",
+                         "- dirty tree"]
+    assert "Traceback" not in capsys.readouterr().err    # a refusal, not a crash
+
+    class NoBinary(_RunMustNotHappen):
+        def __init__(self, cfg):
+            raise ProvenanceError("loopback: binary not found: /nowhere/x")
+
+    rc, out = _run_capture(NoBinary, ["64", "5"], {})
+    assert rc == 3
+    assert out.strip() == "FAIL: loopback: binary not found: /nowhere/x"
+

@@ -606,7 +606,8 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
         kill = int(timeout) + kill_pad(cfg)
         # The adapter's exit: 0 = delivered, 2 = connected and ran out of time
         # (the modes were still sent), 1 = never connected, or failed with an
-        # uncaught error, 3 = refused to run (a pin or kill-budget gate);
+        # uncaught error, 3 = refused to run (a pin or kill-budget gate, or a
+        # setting it cannot read);
         # anything else is the hard kill or a crash. The simulator writes
         # statistics every 2 s, so every one of these leaves a file: statistics
         # alone do not say the rung reached its modes.
@@ -1708,9 +1709,10 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         el = round(time.time() - t0, 1)
         txt = "".join(chunks)
         if p.returncode == 3:
-            # The adapter refused to run: a modem pin gate, or a hard kill too
-            # short for its connect window or session (exit 3 is a configuration
-            # error, never a transfer outcome: modem_adapter). It used to be
+            # The adapter refused to run: a modem pin gate, a hard kill too
+            # short for its connect window or session, or a setting it cannot
+            # read (exit 3 is a configuration error, never a transfer outcome:
+            # modem_adapter). It used to be
             # scored `fail`, like a modem that lost its payload, and the run went
             # on to the next cell. No row: nothing ran.
             # (each kept line carries the runner's "[+  0.123] " stamp)

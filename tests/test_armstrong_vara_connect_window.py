@@ -59,14 +59,25 @@ def test_budget_never_shrinks_below_the_default(mod, cls, up, win, budget, pause
 
 
 @pytest.mark.parametrize("mod,cls,up,win,budget,pause", CASES)
-@pytest.mark.parametrize("a,n", [("0", ""), ("-5", ""), ("", "0"), ("x", "")])
-def test_bad_values_are_loud(mod, cls, up, win, budget, pause, a, n, monkeypatch):
+@pytest.mark.parametrize("a,n", [("0", ""), ("-5", ""), ("", "0"), ("x", ""), ("", "x"), ("", "2.5"),
+                                 ("inf", ""), ("nan", ""), ("", "-1")])
+def test_bad_values_refuse_the_run(mod, cls, up, win, budget, pause, a, n, monkeypatch,
+                                   capsys):
+    """Exit 3 and one FAIL: line (a configuration error the runner stops on), not
+    a bare ValueError (exit 1: a failed row, and the run carries on)."""
     if a:
         monkeypatch.setenv(f"SKYW_{up}_ATTEMPT_S", a)
     if n:
         monkeypatch.setenv(f"SKYW_{up}_ATTEMPTS", n)
-    with pytest.raises(ValueError):
+    with pytest.raises(SystemExit) as e:
         _ad(cls)
+    assert e.value.code == 3
+    fails = [ln for ln in capsys.readouterr().out.splitlines() if "FAIL:" in ln]
+    assert len(fails) == 1, fails
+    assert fails[0].startswith(f"{up}_CONNECT_WINDOW FAIL: ")
+    for knob, val in ((f"SKYW_{up}_ATTEMPT_S", a), (f"SKYW_{up}_ATTEMPTS", n)):
+        if val:
+            assert f"{knob}={val!r}" in fails[0]
 
 
 @pytest.mark.parametrize("mod,cls,up,win,budget,pause", CASES)

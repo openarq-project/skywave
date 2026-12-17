@@ -1757,7 +1757,9 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         # The progress CSV is not here: it is written once, after this loop, from
         # the LAST attempt's ticks, so no first-attempt copy exists to keep.
         kept = []
-        for path in (log, env["SIM_LOG"], npstats + ".11", npstats + ".22"):
+        # sim_log, not env["SIM_LOG"]: a relative one is the sim's file under
+        # BENCH_ROOT, not a file of that name where the runner was started.
+        for path in (log, sim_log, npstats + ".11", npstats + ".22"):
             if not os.path.isfile(path):       # missing, or a device (/dev/null)
                 continue
             try:

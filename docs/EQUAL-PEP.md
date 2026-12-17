@@ -93,7 +93,8 @@ the run instead of falling back to 1.0. Each corpus row records its chain in the
 `tx_chain` column. The calibration command reads the shell's environment, not a
 spec's: to calibrate a chain the shell does not resolve to, name it on the
 command (`SIM_TX_CHAIN=legacy skywave-sweep --calibrate-pep-stressed <modem>`).
-The runner's refusal prints the exact command.
+When a gain file is missing, the runner's refusal prints the exact command for
+that chain from the shell it was run in.
 
 The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
 itself (a launcher that reads the calibration file and exports it, or a deliberate
@@ -108,7 +109,8 @@ The same declaration covers a per-station drive: `SIM_TXGAIN_A`, `SIM_TXGAIN_B`,
 or a profile's `[reverse] drive` (which is `SIM_TXGAIN_B`). These replace `TXGAIN`
 for one station inside the simulator and are absolute gains, so on a `rig` cell
 the run stops unless `SKYW_TXGAIN_CHAIN=rig` says the number was chosen for that
-chain. The row's `txgain` column still shows the calibration file's gain, not a
+chain, and a drive declared for `rig` will not drive a legacy cell. The row's
+`txgain` column still shows the calibration file's gain, not a
 per-station override.
 
 A `rig` calibration is also specific to the settings that shape the signal ahead
@@ -120,8 +122,9 @@ is keyed by chain only, so the runner cannot catch this. Each row records
 `pa_drive_db`, the envelope peak that actually reached the PA input against the PA
 ceiling (and `pa_in_dbfs`, the same peak against the cable's full scale), and
 `clip_frac`: check them against the calibration target rather than assuming it
-held. `SIM_TXGAIN_A`/`SIM_TXGAIN_B`, which override the drive per station, are
-likewise not covered by the calibration gates.
+held. `SIM_TXGAIN_A`/`SIM_TXGAIN_B`, which override the drive per station, need
+the declaration described above on a `rig` cell, and the calibration refuses to
+run with one set.
 
 Under `rig` the calibration scales the envelope peak at the PA **input**
 (`pa_in_robust_peak` in the statistics), not the output peak. The output is capped

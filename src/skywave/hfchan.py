@@ -17,8 +17,8 @@ flags, the `--No` bridge and the stderr statistics below are ch's. The SIGNAL PA
 is ch's only under `--tx-chain legacy`: since RIG_GEN 9 the default transmit chain
 is `rig` (see TX CHAIN below), which puts a transmit filter and an RF-envelope PA
 ahead of the channel. Compared with `--tx-chain legacy`, the default
-  * delays the output by the PA's group delay (10.6 ms with the default transmit
-    filter, printed on the `tx_chain:` stats line), and the output keeps the input's
+  * delays the output by the PA's group delay (about 10.5 ms with the default
+    transmit filter; the `tx_chain:` stats line prints it), and the output keeps the input's
     length, so that much of the input's tail is not emitted;
   * band-limits the transmitted signal to the transmit filter (150-2900 Hz), so a
     signal with energy outside it reads a lower SNR3k at the same `--No`;

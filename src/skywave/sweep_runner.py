@@ -294,6 +294,41 @@ def _chain_words(chain, env=None):
             f"SIM_TX_CHAIN=legacy runs the older chain)")
 
 
+def _station_gains(env):
+    """The per-station drives in force for `env`, as text for a message: from the
+    environment, or SIM_TXGAIN_B from a profile's `[reverse] drive` (a profile is
+    applied with setdefault, so it speaks only when the key is absent)."""
+    prof = _profile_sim_env(env)
+    found = []
+    for k in ("SIM_TXGAIN_A", "SIM_TXGAIN_B"):
+        if env.get(k, "").strip():
+            found.append(f"{k}={env[k].strip()}")
+        elif k not in env and str(prof.get(k, "")).strip():
+            found.append(f"{k}={str(prof[k]).strip()} (the `[reverse] drive` of "
+                         f"SIM_PROFILE={env.get('SIM_PROFILE', '').strip()})")
+    return found
+
+
+def calibration_command(modem, chain):
+    """The command that, run from THIS shell, calibrates `chain` for `modem`. The
+    calibration reads the shell's environment, never a spec's or a cell's, so the
+    command carries whatever that environment needs changed: an FM port or a
+    compliance switch turned off for rig (rig is refused beside either), and the
+    chain's name unless the shell then resolves to it."""
+    from skywave import txchain
+    sh, pre = dict(os.environ), []
+    if chain != "legacy":
+        if txchain.fm_port_on(sh):
+            sh["SIM_FM_PORT"] = "off"
+            pre.append("SIM_FM_PORT=off")
+        if txchain.compliance_on(sh):
+            sh["SIM_COMPLIANCE"] = ""
+            pre.append("SIM_COMPLIANCE=")
+    if resolved_tx_chain(sh) != chain:
+        pre.append(f"SIM_TX_CHAIN={chain}")
+    return " ".join(pre + [f"skywave-sweep --calibrate-pep-stressed {modem}"])
+
+
 def _require_station_gains_declared(chain, env=None):
     """SIM_TXGAIN_A / SIM_TXGAIN_B (a profile's `[reverse] drive` is SIM_TXGAIN_B)
     replace TXGAIN for one station inside the simulator. They are absolute
@@ -301,21 +336,25 @@ def _require_station_gains_declared(chain, env=None):
     for. On a non-legacy chain the caller has to say so (SKYW_TXGAIN_CHAIN), or
     an asymmetric spec written for legacy would drive rig with its legacy number
     and the row's `txgain` would show the calibration file's instead."""
-    if chain == "legacy":
-        return
     env = os.environ if env is None else env
-    prof = _profile_sim_env(env)
-    found = []
-    for k in ("SIM_TXGAIN_A", "SIM_TXGAIN_B"):
-        if env.get(k, "").strip():
-            found.append(f"{k}={env[k].strip()}")
-        elif k not in env and str(prof.get(k, "")).strip():       # setdefault: absent only
-            found.append(f"{k}={str(prof[k]).strip()} (the `[reverse] drive` of "
-                         f"SIM_PROFILE={env.get('SIM_PROFILE', '').strip()})")
+    found = _station_gains(env)
     if not found:
         return
-    if os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower() == chain:
+    said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
+    if said == chain:
         return
+    if chain == "legacy":
+        # Legacy takes a station drive with no declaration, as it always did. But
+        # a declaration for ANOTHER chain says the number was chosen for that
+        # one: it must not drive a legacy cell (the pinned-TXGAIN rule, both ways).
+        if not said:
+            return
+        raise SystemExit(
+            f"sweep_runner: {' and '.join(found)} sets a station's drive directly "
+            f"and is declared for SKYW_TXGAIN_CHAIN={said}, but this cell runs the "
+            f"legacy transmit chain. One per-station drive cannot serve two chains: "
+            f"give the cells of each chain their own (a cell's `env`), or run the "
+            f"chains separately.")
     raise SystemExit(
         f"sweep_runner: {' and '.join(found)} sets a station's drive directly, and "
         f"this run uses {_chain_words(chain, env)}. A per-station drive is an "
@@ -357,9 +396,9 @@ def modem_txgain(modem, env=None):
 
     A missing file means no calibration -> 1.0 for the legacy chain (main()'s
     require_txgain_or_die is what stops an uncalibrated campaign). For any other
-    chain a missing file is fatal HERE as well: the chain can be chosen per cell
-    (a spec's `env`), which main()'s gate never sees, and falling back to 1.0 --
-    or to the legacy file -- would be a silently mis-driven row."""
+    chain a missing file is fatal HERE as well: main()'s gate checks every chain
+    the cells run, but run_cell has other callers, and falling back to 1.0 -- or
+    to the legacy file -- would be a silently mis-driven row."""
     if os.environ.get("EQUAL_GAIN", "0").strip() == "1":
         return "1.0"
     path = txgain_path(modem, env)
@@ -418,13 +457,14 @@ def require_txgain_or_die(modem, env=None):
            + ("" if chain == "legacy" else f" with SKYW_TXGAIN_CHAIN={chain}")
            + "; or set SKYW_ALLOW_UNCALIBRATED=1 for a DELIBERATE uncalibrated smoke.")
     if chain != "legacy":
-        # The calibration reads the SHELL's environment, never a spec's or a
-        # cell's: name the chain in the command unless that shell resolves to it.
-        how = "" if resolved_tx_chain(os.environ) == chain else f"SIM_TX_CHAIN={chain} "
         msg += (f" (This run uses {_chain_words(chain, env)}, which has its own "
-                f"calibration: run `{how}skywave-sweep --calibrate-pep-stressed {modem}` "
+                f"calibration: run `{calibration_command(modem, chain)}` "
                 f"from this shell to write {os.path.basename(path)}. The legacy "
                 f"{modem}_txgain.txt is not valid for it.)")
+    else:
+        msg += (f" (To calibrate the legacy chain, run "
+                f"`{calibration_command(modem, chain)}` from this shell to write "
+                f"{os.path.basename(path)}.)")
     if os.environ.get("SKYW_ALLOW_UNCALIBRATED", "0").strip() == "1":
         print(f"WARNING (SKYW_ALLOW_UNCALIBRATED=1): {msg}", flush=True)
         return
@@ -485,6 +525,17 @@ def calibrate_pep(modem, target_dbfs=-1.0, payload=1500, timeout=70, conditions=
     """
     cfg = resolve_adapter(modem)
     conds = conditions or [{"sigma": 0}]
+    drives = _station_gains(os.environ)
+    if drives:
+        # Both stations are measured at TXGAIN=1.0 and the larger peak sets the
+        # gain. A per-station drive scales one of them, and the gain written for
+        # every later campaign with it.
+        print(f"sweep_runner: {' and '.join(drives)} is set, and the calibration "
+              f"measures both stations at TXGAIN=1.0: a per-station drive would "
+              f"scale one of them and the gain written with it. Unset it (or take "
+              f"the `[reverse] drive` out of the profile) for the calibration. "
+              f"NOT RUN.", flush=True)
+        return 2
     want = resolved_tx_chain()  # the chain this process's environment asks for
     rig = want != "legacy"
     peak = 0.0
@@ -1195,44 +1246,67 @@ DEFAULT_CHAIN_GEN = 9
 
 
 def refuse_default_chain_on_older_corpus(out, cells):
-    """Refuse to append to a corpus recorded before RIG_GEN 9 when a cell's chain
-    is rig only because no chain was named. A campaign resumed with its old
-    command line would otherwise put rig rows after its legacy rows: each row
-    labelled correctly, the corpus mixed without a word. Naming the chain (either
-    one, in the cell, the shell or a profile) is the caller's word and passes."""
+    """Refuse to append to a corpus whose rows ran legacy before RIG_GEN 9 when
+    a cell's chain is rig only because no chain was named. A campaign resumed
+    with its old command line would otherwise put rig rows after its legacy
+    rows: each row labelled correctly, the corpus mixed without a word. Naming
+    the chain (either one, in the cell, the shell or a profile) is the caller's
+    word and passes; so does a new file.
+
+    What counts is the chain the old rows RAN: `tx_chain` legacy, or blank on a
+    row from before the column existed. Rows of that generation that named rig
+    are continued by a default-rig cell and are not refused. A row with neither
+    a chain nor a generation (the cut-short last line of a killed campaign) is
+    skipped.
+
+    Returns warning lines for the caller to print. One case gets a warning and
+    not a refusal: a corpus of generation 9 or later that holds legacy rows and
+    no rig row (legacy was named, or they are FM rows). That is not the
+    generation boundary, but a default-rig cell is about to make it mixed."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
-        return
+        return []
     by_default = [c for c in cells
                   if tx_chain_source(cell_env(c)) == ("rig", "default")]
     if not by_default:
-        return
-    with open(out, newline="") as f:
-        rd = csv.DictReader(f)
-        gens, rows = set(), 0
-        for r in rd:
-            rows += 1
+        return []
+    old_legacy, n_legacy, n_other = set(), 0, 0
+    with open(out, newline="", errors="replace") as f:
+        for r in csv.DictReader(f):
+            chain = str(r.get("tx_chain") or "").strip().lower()
             try:
-                gens.add(int(str(r.get("rig_gen", "")).strip()))
+                gen = int(float(str(r.get("rig_gen") or "").strip()))
             except ValueError:
-                gens.add(-1)                       # no generation recorded: older
-    older = sorted(g for g in gens if g < DEFAULT_CHAIN_GEN)
-    if not rows or not older:
-        return
-    was = ", ".join("unrecorded" if g < 0 else str(g) for g in older)
-    raise SystemExit(
-        f"sweep_runner: {out} holds rows from harness generation {was}, when a run "
-        f"that named no transmit chain ran legacy. {len(by_default)} cell(s) of this "
-        f"run name no chain and would append rig rows to them. Say which is meant: "
-        f"SIM_TX_CHAIN=legacy continues the corpus on the chain its rows ran; "
-        f"SIM_TX_CHAIN=rig mixes the two on purpose (the tx_chain column tells them "
-        f"apart); or write to a new file.")
+                gen = None
+            if not chain and gen is None:
+                continue                              # truncated or foreign line
+            before = gen is not None and gen < DEFAULT_CHAIN_GEN
+            if chain == "legacy" or (not chain and before):
+                n_legacy += 1
+                if before:
+                    old_legacy.add(gen)
+            else:
+                n_other += 1
+    if old_legacy:
+        raise SystemExit(
+            f"sweep_runner: {out} holds legacy-chain rows from harness generation "
+            f"{', '.join(map(str, sorted(old_legacy)))}, when a run that named no "
+            f"transmit chain ran legacy. {len(by_default)} cell(s) of this run name "
+            f"no chain and would append rig rows to them. Say which is meant: "
+            f"SIM_TX_CHAIN=legacy continues the corpus on the chain its rows ran; "
+            f"SIM_TX_CHAIN=rig mixes the two on purpose (the tx_chain column tells "
+            f"them apart); or write to a new file.")
+    if n_legacy and not n_other:
+        return [f"sweep_runner: WARNING {out} holds only legacy-chain rows, and "
+                f"{len(by_default)} cell(s) of this run name no chain and run rig: "
+                f"the corpus becomes mixed (the tx_chain column tells the rows apart)"]
+    return []
 
 
 def tx_chain_summary(cells):
     """Lines for the start of a run: which chain each group of cells resolved to,
     and why. Since RIG_GEN 9 a cell that names no chain runs rig, so a spec
-    written earlier can run a chain its author did not mean; a label that names
-    the other chain gets a warning line."""
+    written earlier can run a chain its author did not mean; a cell labelled
+    legacy that runs rig by default gets a warning line."""
     from skywave import txchain
     groups, warn = {}, []
     for idx, c in enumerate(cells):
@@ -1249,12 +1323,15 @@ def tx_chain_summary(cells):
         else:
             why = "no SIM_TX_CHAIN named: the default since RIG_GEN 9"
         groups[(chain, why)] = groups.get((chain, why), 0) + 1
-        label = str(c.get("label", "")).lower()
-        for other in txchain.TX_CHAINS:
-            if other != chain and re.search(rf"(?<![a-z]){other}(?![a-z])", label):
-                warn.append(f"sweep_runner: WARNING cell {idx} is labelled "
-                            f"{c.get('label')!r} but runs the {chain} transmit chain "
-                            f"({why})")
+        # Only the case the generation change creates: a label that says legacy
+        # on a cell that is rig because nothing named a chain. (`rig` is also the
+        # word for the radio, so a label is never read the other way round, and
+        # one that carries both words is a comparison, not a claim.)
+        words = set(re.findall(r"[a-z]+", str(c.get("label") or "").lower()))
+        if (chain, source) == ("rig", "default") and "legacy" in words \
+                and "rig" not in words:
+            warn.append(f"sweep_runner: WARNING cell {idx} is labelled "
+                        f"{c.get('label')!r} but runs the rig transmit chain ({why})")
     lines = [f"sweep_runner: transmit chain {chain} for {n} cell(s) ({why})"
              for (chain, why), n in sorted(groups.items())]
     return lines + warn
@@ -1771,7 +1848,7 @@ def main():
     # own calibration file. Check every chain the cells run NOW: the per-cell check
     # in modem_txgain is the backstop, not the place to find out at cell 40.
     by_chain = require_txgain_for_cells(modem, cells)
-    refuse_default_chain_on_older_corpus(out, cells)
+    corpus_notes = refuse_default_chain_on_older_corpus(out, cells)
     # Basename-collision fail-fast (owner review, FRINGE campaign, 2026-07-26): a cell
     # list where two (cell, rep) pairs agree on tag/sigma/watterson/payload/rep but
     # differ only by an unlabeled knob (atten_db was the case that surfaced this) write
@@ -1810,7 +1887,7 @@ def main():
                    spec=os.path.basename(spec), cells=len(cells), runs=n,
                    bench_root=BENCH_ROOT, rig_gen=RIG_GEN, **kept)
     print(f"=== {modem}: {len(cells)} cells, {n} runs -> {out} (tag={tag}) ===", flush=True)
-    for line in tx_chain_summary(cells):
+    for line in tx_chain_summary(cells) + corpus_notes:
         print(line, flush=True)
     between_cell_cleanup()
     i = 0

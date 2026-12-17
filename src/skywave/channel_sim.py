@@ -269,8 +269,8 @@ def _needs_rig(knobs):
     FM-port or compliance run cannot take SIM_TX_CHAIN=rig (it is refused there),
     so it is told to drop the knob, not to name the chain."""
     if FM_PORT != "off" or COMPLIANCE:
-        return (f"unset {knobs}: this is an "
-                + ("FM-port" if FM_PORT != "off" else "SIM_COMPLIANCE")
+        return (f"unset {knobs}: this is "
+                + ("an FM-port" if FM_PORT != "off" else "a SIM_COMPLIANCE")
                 + " run, which uses the legacy chain and cannot run rig")
     return f"set SIM_TX_CHAIN=rig, or unset {knobs}"
 if TX_CHAIN not in TX_CHAINS:

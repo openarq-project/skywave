@@ -660,9 +660,10 @@ campaign spec written before RIG_GEN 9 whose arm relied on an unset chain
 meaning `legacy` runs `rig` on a RIG_GEN 9 tree, so such a spec must name the
 chain. The runner helps in three ways. At the start of a run it prints the
 chain each group of cells resolved to and why, with a warning for a cell whose
-label names the other chain. It refuses to append to a corpus file recorded
-before RIG_GEN 9 when a cell is `rig` only because no chain was named; naming
-either chain, or writing to a new file, proceeds. And it checks the gain files
+label says legacy but which runs `rig` by default. It refuses to append to a
+corpus file that holds legacy-chain rows recorded before RIG_GEN 9 when a cell
+is `rig` only because no chain was named; naming either chain, or writing to a
+new file, proceeds. And it checks the gain files
 of the chains the cells run, not of the shell's own chain, so a spec whose
 cells are all FM cells or all name `legacy` needs no `rig` calibration.
 

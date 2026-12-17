@@ -223,6 +223,32 @@ def test_the_command_prints_one_json_object_and_changes_nothing(tmp_path):
     assert os.listdir(elsewhere) == ["spec.json"]
 
 
+def test_a_bench_root_that_does_not_exist_is_not_created(tmp_path):
+    """A launcher's dry run asks before the campaign root exists."""
+    root = tmp_path / "not" / "yet"
+    spec = _spec(tmp_path, [{"sigma": 0}])
+    r = _cli(["loopback", spec], root, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    st = json.loads(r.stdout)
+    assert st["bench_root"] == str(root) and st["chains"][0]["exists"] is False
+    assert sorted(os.listdir(tmp_path)) == ["spec.json"]
+
+
+def test_the_fields_a_launcher_reads(root):
+    """The bakeoff wrapper parses this object without importing the package, so
+    a renamed or dropped field breaks it silently on the next pin. Changing this
+    list means changing `schema` and the wrapper together."""
+    st = _status("loopback", [_spec(root, MIXED)])
+    assert sorted(st) == ["bench_root", "chains", "gain_source", "modem", "problems",
+                          "rig_gen", "schema", "specs"]
+    for c in st["chains"]:
+        assert sorted(c) == ["calibrate_argv", "calibrate_env", "cells", "chain",
+                             "exists", "gain", "gain_file", "record_exists",
+                             "record_file", "runs", "why"]
+    for s in st["specs"]:
+        assert sorted(s) == ["cells", "chains", "spec"]
+
+
 def test_the_command_leaves_an_existing_logs_directory_alone(tmp_path):
     root = tmp_path / "root"
     (root / "logs").mkdir(parents=True)

@@ -167,22 +167,26 @@ def main(argv=None):
     if len(argv) < 2 or argv[0].startswith("-"):
         print(USAGE, file=sys.stderr)
         return 2
-    # sweep_runner makes BENCH_ROOT/logs when it is imported. This command only
-    # reads, so a logs directory that was not there before is taken away again
-    # (rmdir: only ever an empty one).
+    # sweep_runner makes BENCH_ROOT/logs (and BENCH_ROOT, if it is not there)
+    # when it is imported. This command only reads, so the directories that were
+    # not there before are taken away again (rmdir: only ever an empty one).
     logs = os.path.join(os.path.abspath(os.environ.get("BENCH_ROOT") or os.getcwd()),
                         "logs")
-    had_logs = os.path.isdir(logs)
+    made, d = [], logs
+    while d and not os.path.isdir(d) and os.path.dirname(d) != d:
+        made.append(d)
+        d = os.path.dirname(d)
     try:
         from skywave import sweep_runner as sr
         try:
             answer = status(argv[0], argv[1:])
         finally:
-            if not had_logs and sr.LOGDIR == logs:
-                try:
-                    os.rmdir(logs)
-                except OSError:
-                    pass
+            if sr.LOGDIR == logs:
+                for d in made:                # deepest first
+                    try:
+                        os.rmdir(d)
+                    except OSError:
+                        break
     except StatusError as e:
         print(f"txgain_status: {e}", file=sys.stderr)
         return 2

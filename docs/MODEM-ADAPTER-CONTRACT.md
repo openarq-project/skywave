@@ -92,11 +92,14 @@ A connect failure prints the **`NOCONN`** token (via `fail_connect()`) and write
 RESULT → **fail_connect** (sweep_runner retries it once). Before the retry the runner
 keeps what the failed attempt wrote, as `<path>.att0` beside each file: the row log,
 the simulator log and the two statistics files (a simulator log the attempt did not
-write is left alone). The retry line in the run's output names every kept file. A kept
-file lasts as long as the file it sits beside: a later run of the same cell, or a later
-cell sharing an exported `SIM_LOG` or `NP_STATS_DIR`, replaces it. The row log's first
-line carries `attempt=<n>`: beside a row log that says `attempt=0`, an `.att0` file
-is an earlier run's.
+write is left alone). A kept file stays until a later run retries on the same path and
+writes that file again: a later run of the same cell, or a later cell sharing an exported
+`SIM_LOG` or `NP_STATS_DIR`. So an `.att0` file can be older than the row log it sits
+beside. The retry line in the run's output (`(connect-fail; retry 1/1; first attempt
+kept as ...)`) names, by whole path, every file that retry kept, and is the record of
+which `.att0` files belong to a run. The row log's first line carries `attempt=<n>`:
+beside a row log that says `attempt=0` there was no retry, and any `.att0` file is an
+earlier run's.
 
 **Delivery curve** (optional, off unless `SKYW_PROGRESS_S` is set) — `self.progress()`
 emits `PROGRESS t=<s> bytes=<n>`, one per cadence interval plus a terminal tick pinned at
@@ -113,10 +116,11 @@ Downstream tooling should prefer this; the RESULT line stays for the current par
 **Exit code**: `0` intact delivery · `2` partial/failed transfer · `1` connect failure ·
 `3` configuration error. Exit 3 means the adapter refused to run (a modem pin that does
 not match, a hard kill too short for the connect window, a knob it cannot honour). It
-prints one line carrying `FAIL:` or `KILL_BUDGET_SHORT`; sweep_runner quotes that line,
-writes no row and stops the run. Any other way of dying on a bad setting (a bare
-exception, exit 1) is scored as a `fail` or `fail_connect` row and the run carries on,
-so a refusal must use exit 3.
+prints one line carrying `FAIL:` or `KILL_BUDGET_SHORT`; on a sweep cell sweep_runner
+quotes that line, writes no row and stops the run. Any other way of dying on a bad
+setting (a bare exception, exit 1) is scored as a `fail` or `fail_connect` row and the
+run carries on, so a refusal must use exit 3. Known gap (2026-12-17): a malformed
+connect-window knob (`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) still raises and exits 1.
 
 ## 5. Adding your modem
 

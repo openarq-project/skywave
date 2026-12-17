@@ -1777,8 +1777,9 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
                 print(f"    (could not keep {path} as .att{att}: {e})", flush=True)
         # Every kept file is named: under a shared SIM_LOG or NP_STATS_DIR a later
         # cell's retry replaces them, and this line is then the only record.
-        note = ("; first attempt kept as "
-                + ", ".join(os.path.basename(k) for k in kept) if kept else "")
+        # Whole paths: a kept SIM_LOG or statistics file can be in another
+        # directory than the row log.
+        note = ("; first attempt kept as " + ", ".join(kept) if kept else "")
         print(f"    (connect-fail; retry {att + 1}/{attempts - 1}{note})", flush=True)
         between_cell_cleanup()
     if att > 0 and status != "fail_connect":

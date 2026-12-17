@@ -994,9 +994,11 @@ the channel physics:
   - What the columns measure depends on the keying, and under VOX on the
     transmit chain:
     - Under `SIM_PTT` they are the overlap of the two modems' keying flags,
-      not of the signals. The numbers are the same on both chains (checked on
-      a real simulator, 2026-12-17). The `rig` chain's signal leaves about
-      10.6 ms later than the flag and its tail after unkey is not counted.
+      not of the signals. The same keying gives the same numbers on both
+      chains (one script on a real simulator, 2026-12-17). The `rig` chain's
+      signal leaves about 10.6 ms later than the flag and its tail after
+      unkey is not counted. A modem can still key differently on the two
+      chains, because the chain changes what it hears and when.
     - Under VOX the flag follows the signal level. On the `rig` chain that
       is the delayed signal after the power amplifier, so a handover that
       `legacy` counts as clean can count as an overlap of a block. One
@@ -1018,9 +1020,10 @@ the channel physics:
     be logged twice; the row pairs each start with the end after it and
     counts it once.
   - An overlap still open when the log ends counts but adds no seconds.
-  - A row that needed the runner's connect retry (`ok+retry`) reports the
-    keying of its last attempt only. The failed attempt's simulator log is
-    kept beside it as `<log>.att0`.
+  - A row that needed the runner's connect retry (a status ending
+    `+retry`, or `fail_connect` after both attempts) reports the keying of
+    its last attempt only. The failed attempt's simulator log, if that
+    attempt wrote one, is kept as `<SIM_LOG>.att0`.
   - Use the columns to separate runs before comparing them. VARA on the
     bench (2026-12-16, 170 clean-channel runs of 8 kB) needed a second
     connect request of its own, inside one run, in exactly the runs with one

@@ -256,7 +256,7 @@ def test_retry_line_names_every_file_it_kept(tmp_path, monkeypatch, capsys):
             if ln.startswith("    (connect-fail; retry 1/1")][0]
     for name in (f"{BASE}.log.att0", f"{BASE}.sim.log.att0",
                  f"{BASE}.npstats.11.att0", f"{BASE}.npstats.22.att0"):
-        assert name in line, line
+        assert str(tmp_path / name) in line, line          # whole paths
 
 
 def test_retry_does_not_keep_a_sim_log_the_attempt_did_not_write(tmp_path, monkeypatch):

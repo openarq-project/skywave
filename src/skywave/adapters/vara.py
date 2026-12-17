@@ -100,10 +100,14 @@ WINE_DLL_OVERRIDES = "mscoree=d;mshtml=d"      # kills the wine-mono/.NET popups
 # NOT checked, and the operator's to get right:
 #   - which prefix is which. Each install's command port is in its own settings
 #     file, which this adapter never reads (it holds the registration code): _A
-#     must be the install set to port 8300, _B the one set to 8310. Swapped, no
-#     station listens where the adapter looks and every row is a connect failure.
+#     must be the install set to port 8300, _B the one set to 8310. By the code
+#     (not tried on a real VARA) a swapped pair still comes up, each install on
+#     its own port, but the VARA_BINARY a/b lines then name the other station's
+#     binary: wrong exactly when it matters, on a mixed-version link.
 #   - that the two installs are the same version. Two different binaries run as
-#     a mixed-version link, and each launch says so (VARA_BINARY_MIXED).
+#     a mixed-version link, and each launch says so (VARA_MIXED).
+#   - two prefixes that are different directories but hold settings for the
+#     same port.
 # The knob moves where VARA is launched FROM, not what is killed: _kill_vara
 # stops every VARA.exe on the box, the resident pair included. Two installs
 # share a disk, never a running bench.
@@ -133,13 +137,18 @@ def _prefixes_from_env():
         if any(c.isspace() for c in val):
             _refuse(f"{n}={val!r}: a prefix with a space in it cannot be read "
                     "back from the VARA_BINARY line")
-    got = [os.path.normpath(val) for val in got]      # a trailing slash is the same prefix
+    # A trailing slash is the same prefix. Not normpath: that rewrites `..`
+    # without looking at the disk, and through a symlink names another install.
+    got = [val.rstrip("/") or "/" for val in got]
     for n, val in zip(names, got):
         if not os.path.isfile(_vara_exe(val)):
             _refuse(f"{n}={val}: no {_vara_exe(val)}")
-    if os.path.realpath(got[0]) == os.path.realpath(got[1]):
-        _refuse(f"{names[0]} and {names[1]} name the same prefix ({got[0]}): two "
-                "instances of one install share its command port")
+    # The same install by any route (a symlinked prefix, a shared VARA folder):
+    # one settings file, so one command port for two instances.
+    if os.path.realpath(_vara_exe(got[0])) == os.path.realpath(_vara_exe(got[1])):
+        _refuse(f"{names[0]} and {names[1]} name the same install "
+                f"({os.path.realpath(_vara_exe(got[0]))}): two instances of one "
+                "install share its command port")
     return got
 
 
@@ -231,7 +240,8 @@ class VaraAdapter(ModemAdapter):
             sums.append(md5)
             print(f"  VARA_BINARY {station} prefix={prefix} md5={md5}", flush=True)
         if len(set(sums)) > 1 and "unreadable" not in sums:
-            print("  VARA_BINARY_MIXED a and b are different binaries: this is a "
+            # Not a VARA_BINARY... token: a reader of those lines expects fields.
+            print("  VARA_MIXED a and b are different binaries: this is a "
                   "mixed-version link", flush=True)
         self._launch_t0 = time.time()
         for prefix, port in VARA_PREFIXES:

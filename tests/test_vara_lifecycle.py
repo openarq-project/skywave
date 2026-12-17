@@ -265,6 +265,30 @@ def test_one_prefix_for_both_stations_is_refused(vara_env, tmp_path, capsys):
     assert _refused(e, capsys, "same")
 
 
+def test_one_install_reached_two_ways_is_refused(vara_env, tmp_path, capsys):
+    """A second prefix that is a link to the first, or whose VARA folder is the
+    first's, is still one settings file and one command port."""
+    a = _fake_prefix(tmp_path, "pa")
+    os.symlink(a, tmp_path / "link")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=str(tmp_path / "link"))
+    assert _refused(e, capsys, "same")
+    (tmp_path / "pc" / "drive_c").mkdir(parents=True)
+    os.symlink(os.path.join(a, "drive_c", "VARA"), tmp_path / "pc" / "drive_c" / "VARA")
+    with pytest.raises(SystemExit) as e:
+        vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=str(tmp_path / "pc"))
+    assert _refused(e, capsys, "same")
+
+
+def test_dot_dot_in_a_prefix_is_left_to_the_filesystem(vara_env, tmp_path):
+    """`<link>/../pa` is whatever the disk says it is, not what a string rewrite
+    says: the prefix is handed on as written (minus a trailing slash)."""
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    via = os.path.join(b, "..", "pa") + "/"
+    v = vara_env(SKYW_VARA_PREFIX_A=via, SKYW_VARA_PREFIX_B=b)
+    assert v.VARA_PREFIXES == [(os.path.join(b, "..", "pa"), 8300), (b, 8310)]
+
+
 def test_a_prefix_with_a_space_is_refused(vara_env, tmp_path, capsys):
     """`VARA_BINARY <station> prefix=<path> md5=<sum>` is read back by field."""
     a, b = _fake_prefix(tmp_path, "p a"), _fake_prefix(tmp_path, "pb")
@@ -308,7 +332,9 @@ def test_each_launch_names_the_binary_it_runs(vara_env, tmp_path, capsys, monkey
     assert f"VARA_BINARY a prefix={a} md5={hashlib.md5(b'version one').hexdigest()}" in out
     assert f"VARA_BINARY b prefix={b} md5={hashlib.md5(b'version two').hexdigest()}" in out
     # two different binaries are a mixed-version link: allowed, and said aloud
-    assert out.count("VARA_BINARY_MIXED") == 1
+    assert out.count("VARA_MIXED") == 1
+    # ... on a line no reader of the VARA_BINARY lines will take for one of them
+    assert sum("VARA_BINARY" in ln for ln in out.splitlines()) == 2
 
 
 def test_one_version_in_both_prefixes_is_not_called_mixed(vara_env, tmp_path, capsys,
@@ -319,7 +345,7 @@ def test_one_version_in_both_prefixes_is_not_called_mixed(vara_env, tmp_path, ca
     monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
     monkeypatch.setattr(v.VaraAdapter, "_launch_one", lambda self, p, port: None)
     ad._relaunch()
-    assert "VARA_BINARY_MIXED" not in capsys.readouterr().out
+    assert "VARA_MIXED" not in capsys.readouterr().out
 
 
 def test_both_binaries_are_named_before_either_is_launched(vara_env, tmp_path, capsys,
@@ -336,6 +362,24 @@ def test_both_binaries_are_named_before_either_is_launched(vara_env, tmp_path, c
     lines = [ln.split()[0] + " " + ln.split()[1] for ln in capsys.readouterr().out.splitlines()
              if ln.split()[:1] in (["VARA_BINARY"], ["LAUNCH"])]
     assert lines == ["VARA_BINARY a", "VARA_BINARY b", "LAUNCH 8300", "LAUNCH 8310"]
+
+
+def test_the_startup_clock_starts_after_the_binaries_are_summed(vara_env, tmp_path,
+                                                                monkeypatch):
+    """wait_ready reports start-up time from _launch_t0: the reads are not part of it."""
+    a, b = _fake_prefix(tmp_path, "pa"), _fake_prefix(tmp_path, "pb")
+    v = vara_env(SKYW_VARA_PREFIX_A=a, SKYW_VARA_PREFIX_B=b)
+    ad = v.VaraAdapter.__new__(v.VaraAdapter)
+    monkeypatch.setattr(v.VaraAdapter, "_kill_vara", lambda self: None)
+    monkeypatch.setattr(v.VaraAdapter, "_launch_one", lambda self, p, port: None)
+    tick = iter(range(1, 1000))
+    summed = []
+    real_md5 = v.hashlib.md5
+    monkeypatch.setattr(v.time, "time", lambda: float(next(tick)))
+    monkeypatch.setattr(v.hashlib, "md5",
+                        lambda data: (summed.append(next(tick)), real_md5(data))[1])
+    ad._relaunch()
+    assert len(summed) == 2 and ad._launch_t0 > max(summed)
 
 
 def test_a_missing_resident_binary_is_named_not_fatal(vara_env, capsys, monkeypatch):

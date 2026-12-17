@@ -341,3 +341,15 @@ def test_a_registry_the_runner_cannot_load_is_exit_2_and_leaves_nothing(tmp_path
     assert r.stdout == "" and "adapters.json" in r.stderr
     assert "Traceback" not in r.stderr
     assert os.listdir(root) == ["adapters.json"]
+
+
+def test_a_root_the_runner_cannot_use_is_exit_2_not_a_traceback(tmp_path):
+    """sweep_runner makes BENCH_ROOT/logs when imported; where it cannot (here a
+    plain file is in the way) the import raises OSError. Still "cannot answer"."""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "logs").write_text("not a directory")
+    r = _cli(["loopback", _spec(tmp_path, [{"sigma": 0}])], root)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout == "" and "Traceback" not in r.stderr
+    assert os.listdir(root) == ["logs"]

@@ -93,8 +93,10 @@ the run instead of falling back to 1.0. Each corpus row records its chain in the
 `tx_chain` column. The calibration command reads the shell's environment, not a
 spec's: to calibrate a chain the shell does not resolve to, name it on the
 command (`SIM_TX_CHAIN=legacy skywave-sweep --calibrate-pep-stressed <modem>`).
-When a gain file is missing, the runner's refusal prints the exact command for
-that chain from the shell it was run in.
+When a gain file is missing, the runner's refusal prints the command for that
+chain from the shell it was run in, including what that shell needs switched
+off for the calibration (an FM port or compliance switch for `rig`, a
+per-station drive for either chain).
 
 The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
 itself (a launcher that reads the calibration file and exports it, or a deliberate
@@ -109,7 +111,8 @@ The same declaration covers a per-station drive: `SIM_TXGAIN_A`, `SIM_TXGAIN_B`,
 or a profile's `[reverse] drive` (which is `SIM_TXGAIN_B`). These replace `TXGAIN`
 for one station inside the simulator and are absolute gains, so on a `rig` cell
 the run stops unless `SKYW_TXGAIN_CHAIN=rig` says the number was chosen for that
-chain, and a drive declared for `rig` will not drive a legacy cell. The row's
+chain, and a drive set in the shell and declared for `rig` will not also drive a
+legacy cell (a drive a cell sets in its own `env` is that cell's). The row's
 `txgain` column still shows the calibration file's gain, not a
 per-station override.
 

@@ -313,10 +313,17 @@ def calibration_command(modem, chain):
     """The command that, run from THIS shell, calibrates `chain` for `modem`. The
     calibration reads the shell's environment, never a spec's or a cell's, so the
     command carries whatever that environment needs changed: an FM port or a
-    compliance switch turned off for rig (rig is refused beside either), and the
+    compliance switch turned off for rig (rig is refused beside either), a
+    per-station drive cleared (the calibration refuses to run with one), and the
     chain's name unless the shell then resolves to it."""
     from skywave import txchain
     sh, pre = dict(os.environ), []
+    # The calibration will not run with a per-station drive in force. An empty
+    # value switches one off, a profile's `[reverse] drive` included.
+    for k in ("SIM_TXGAIN_A", "SIM_TXGAIN_B"):
+        if any(g.startswith(k + "=") for g in _station_gains(sh)):
+            sh[k] = ""
+            pre.append(f"{k}=")
     if chain != "legacy":
         if txchain.fm_port_on(sh):
             sh["SIM_FM_PORT"] = "off"
@@ -345,16 +352,21 @@ def _require_station_gains_declared(chain, env=None):
         return
     if chain == "legacy":
         # Legacy takes a station drive with no declaration, as it always did. But
-        # a declaration for ANOTHER chain says the number was chosen for that
-        # one: it must not drive a legacy cell (the pinned-TXGAIN rule, both ways).
-        if not said:
+        # a declaration for ANOTHER chain says the shell's number was chosen for
+        # that one: it must not drive a legacy cell (the pinned-TXGAIN rule, both
+        # ways). Only a drive INHERITED from the shell: one the cell sets in its
+        # own `env` (or its own profile) was chosen for that cell, and the
+        # declaration cannot be given per cell (`env` takes SIM_* keys only).
+        shell = _station_gains(os.environ)
+        inherited = [g for g in found if g in shell]
+        if not said or not inherited:
             return
         raise SystemExit(
-            f"sweep_runner: {' and '.join(found)} sets a station's drive directly "
-            f"and is declared for SKYW_TXGAIN_CHAIN={said}, but this cell runs the "
-            f"legacy transmit chain. One per-station drive cannot serve two chains: "
-            f"give the cells of each chain their own (a cell's `env`), or run the "
-            f"chains separately.")
+            f"sweep_runner: {' and '.join(inherited)} is set in the shell, declared "
+            f"for SKYW_TXGAIN_CHAIN={said}, and would also drive a station of this "
+            f"cell, which runs the legacy transmit chain. One per-station drive "
+            f"cannot serve two chains: give this cell its own in its `env` (an "
+            f"empty value for none), or run the chains separately.")
     raise SystemExit(
         f"sweep_runner: {' and '.join(found)} sets a station's drive directly, and "
         f"this run uses {_chain_words(chain, env)}. A per-station drive is an "
@@ -1253,11 +1265,13 @@ def refuse_default_chain_on_older_corpus(out, cells):
     the chain (either one, in the cell, the shell or a profile) is the caller's
     word and passes; so does a new file.
 
-    What counts is the chain the old rows RAN: `tx_chain` legacy, or blank on a
-    row from before the column existed. Rows of that generation that named rig
-    are continued by a default-rig cell and are not refused. A row with neither
-    a chain nor a generation (the cut-short last line of a killed campaign) is
-    skipped.
+    What counts is the chain the old rows RAN: `tx_chain` legacy, or any row of
+    a file whose header has no tx_chain column (it was started before the
+    column, when every run was legacy). Rows of that generation that named rig
+    are continued by a default-rig cell and are not refused. Where the column
+    exists, a blank chain is a row that never reached the simulator and is
+    skipped, as is a row with neither a chain nor a generation (the cut-short
+    last line of a killed campaign).
 
     Returns warning lines for the caller to print. One case gets a warning and
     not a refusal: a corpus of generation 9 or later that holds legacy rows and
@@ -1271,30 +1285,41 @@ def refuse_default_chain_on_older_corpus(out, cells):
         return []
     old_legacy, n_legacy, n_other = set(), 0, 0
     with open(out, newline="", errors="replace") as f:
-        for r in csv.DictReader(f):
+        rd = csv.DictReader(f)
+        # The column and "blank = the row never reached the simulator" arrived
+        # together (during generation 8). So a blank chain is a legacy row only in
+        # a file started before the column; where the column exists, a blank is a
+        # row that never ran and says nothing about the corpus.
+        has_col = "tx_chain" in (rd.fieldnames or [])
+        for r in rd:
             chain = str(r.get("tx_chain") or "").strip().lower()
             try:
                 gen = int(float(str(r.get("rig_gen") or "").strip()))
-            except ValueError:
+            except (ValueError, OverflowError):
                 gen = None
-            if not chain and gen is None:
-                continue                              # truncated or foreign line
+            if not chain and (has_col or gen is None):
+                continue              # never ran, or a truncated / foreign line
             before = gen is not None and gen < DEFAULT_CHAIN_GEN
-            if chain == "legacy" or (not chain and before):
+            if chain == "legacy" or not chain:
                 n_legacy += 1
                 if before:
                     old_legacy.add(gen)
             else:
                 n_other += 1
     if old_legacy:
+        # Without the column a rig row could not be told from the rows around it,
+        # and open_corpus refuses one: only legacy, or a new file, can proceed.
+        ways = ("SIM_TX_CHAIN=legacy continues the corpus on the chain its rows ran; "
+                + ("SIM_TX_CHAIN=rig mixes the two on purpose (the tx_chain column "
+                   "tells them apart); or write to a new file." if has_col else
+                   "for rig, write to a new file (this one has no tx_chain column "
+                   "to tell the rows apart)."))
         raise SystemExit(
             f"sweep_runner: {out} holds legacy-chain rows from harness generation "
             f"{', '.join(map(str, sorted(old_legacy)))}, when a run that named no "
             f"transmit chain ran legacy. {len(by_default)} cell(s) of this run name "
             f"no chain and would append rig rows to them. Say which is meant: "
-            f"SIM_TX_CHAIN=legacy continues the corpus on the chain its rows ran; "
-            f"SIM_TX_CHAIN=rig mixes the two on purpose (the tx_chain column tells "
-            f"them apart); or write to a new file.")
+            + ways)
     if n_legacy and not n_other:
         return [f"sweep_runner: WARNING {out} holds only legacy-chain rows, and "
                 f"{len(by_default)} cell(s) of this run name no chain and run rig: "

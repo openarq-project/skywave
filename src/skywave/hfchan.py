@@ -91,8 +91,8 @@ and delays the signal. The rig chain:
                           distortion; fold is the plain real part, as `ch --clip` does
 Under rig the stats are taken at the PA output: `peak` is the RF envelope peak (the
 PEP, bounded by the PA ceiling), `clipped` counts envelope samples over it, and SNR3k
-is post-TX-filter, the power that leaves the rig. The PA delays the signal 10.6 ms
-(5.3 ms with fold), or half that when --tx-ssbfilt starts at 300 Hz or above; like
+is post-TX-filter, the power that leaves the rig. The PA delays the signal about
+10.5 ms at the default 8 kHz rate, 10.6 ms at 48 kHz (half with fold), or half that when --tx-ssbfilt starts at 300 Hz or above; like
 the other Hilbert stages here it does not lengthen the output, so leave that much
 silence after a burst. --freq and the fade take the PA's complex output directly
 under rig, so they add no delay of their own and are accurate down to the filter

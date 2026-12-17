@@ -663,7 +663,8 @@ chain each group of cells resolved to and why, with a warning for a cell whose
 label says legacy but which runs `rig` by default. It refuses to append to a
 corpus file that holds legacy-chain rows recorded before RIG_GEN 9 when a cell
 is `rig` only because no chain was named; naming either chain, or writing to a
-new file, proceeds. And it checks the gain files
+new file, proceeds (a file started before the `tx_chain` column existed takes
+only `legacy` rows: `rig` rows need a new file). And it checks the gain files
 of the chains the cells run, not of the shell's own chain, so a spec whose
 cells are all FM cells or all name `legacy` needs no `rig` calibration.
 

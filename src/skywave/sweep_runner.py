@@ -443,26 +443,8 @@ def require_txgain_or_die(modem, env=None):
     (campaign_pep does); run one of those with SIM_TX_CHAIN=rig and every row
     would carry the legacy gain under a tx_chain=rig label."""
     chain = resolved_tx_chain(env)
-    said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
     _require_station_gains_declared(chain, env)
-    if "TXGAIN" in os.environ and said and said != chain:
-        # The other direction: a gain declared for one chain must not drive a
-        # cell on another (a mixed spec, or a leftover SKYW_TXGAIN_CHAIN).
-        raise SystemExit(
-            f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is declared for "
-            f"SKYW_TXGAIN_CHAIN={said} but this run resolves to the {chain} "
-            f"transmit chain. One pinned gain cannot serve two chains: unset "
-            f"TXGAIN (the runner reads each chain's calibration), or run the "
-            f"chains separately.")
-    if "TXGAIN" in os.environ and chain != "legacy":
-        if said != chain:
-            raise SystemExit(
-                f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is pinned by the caller "
-                f"and the transmit chain is {_chain_words(chain, env)}. A gain calibrated "
-                f"for the legacy chain is not valid here. If this TXGAIN was chosen "
-                f"for {chain} (from results/{modem}_txgain.{chain}.txt, or a "
-                f"deliberate drive), set SKYW_TXGAIN_CHAIN={chain}; otherwise unset "
-                f"TXGAIN and let the runner read the {chain} calibration.")
+    _require_pinned_gain_declared(modem, chain, env)
     if ("TXGAIN" in os.environ or os.environ.get("EQUAL_GAIN", "0").strip() == "1"):
         return
     path = txgain_path(modem, env)
@@ -487,6 +469,34 @@ def require_txgain_or_die(modem, env=None):
         print(f"WARNING (SKYW_ALLOW_UNCALIBRATED=1): {msg}", flush=True)
         return
     raise SystemExit(f"sweep_runner: {msg}")
+
+
+def _require_pinned_gain_declared(modem, chain, env=None):
+    """The part of require_txgain_or_die that is about a TXGAIN the caller
+    pinned, on its own so skywave.txgain_status can ask it without also asking
+    whether the gain file exists (to a launcher a missing file is work to do,
+    not a refusal). A pinned gain on a non-legacy chain must be declared for
+    that chain (SKYW_TXGAIN_CHAIN), and one declared for a chain must not drive
+    a cell on another."""
+    said = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
+    if "TXGAIN" in os.environ and said and said != chain:
+        # The other direction: a gain declared for one chain must not drive a
+        # cell on another (a mixed spec, or a leftover SKYW_TXGAIN_CHAIN).
+        raise SystemExit(
+            f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is declared for "
+            f"SKYW_TXGAIN_CHAIN={said} but this run resolves to the {chain} "
+            f"transmit chain. One pinned gain cannot serve two chains: unset "
+            f"TXGAIN (the runner reads each chain's calibration), or run the "
+            f"chains separately.")
+    if "TXGAIN" in os.environ and chain != "legacy":
+        if said != chain:
+            raise SystemExit(
+                f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is pinned by the caller "
+                f"and the transmit chain is {_chain_words(chain, env)}. A gain calibrated "
+                f"for the legacy chain is not valid here. If this TXGAIN was chosen "
+                f"for {chain} (from results/{modem}_txgain.{chain}.txt, or a "
+                f"deliberate drive), set SKYW_TXGAIN_CHAIN={chain}; otherwise unset "
+                f"TXGAIN and let the runner read the {chain} calibration.")
 
 
 # Channel ladder for --calibrate-pep-stressed: clean drives the modem to its fastest

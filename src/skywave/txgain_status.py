@@ -34,21 +34,31 @@ Output: one JSON object on one line of stdout, and nothing else.
                    this chain (the calibration reads its process environment,
                    never a cell's)
   specs        per spec, in the order given: {spec, cells, chains: {chain: cells}}
-  problems     cells that cannot run as written, in words: an unknown chain
-               name, rig named beside an FM port or a compliance switch (the
-               simulator refuses each), a per-station drive sweep_runner's start
-               gate refuses. A cell with a chain problem is counted in no chain.
+  problems     what cannot run as written, in words: a cell with an unknown
+               chain name, or rig named beside an FM port or a compliance switch
+               (the simulator refuses each; such a cell is counted in no chain);
+               a per-station drive, or a TXGAIN pinned in the environment, that
+               sweep_runner's start gate refuses for a chain. Not listed: a
+               missing gain file (that is `exists`), and anything the runner
+               refuses for reasons other than the chain and its drive.
 
 Exit 0 whenever the answer could be given: a missing gain file is data. Exit 2,
 with a message on stderr and nothing on stdout, for a wrong command line, an
 unknown modem or a spec that cannot be read.
 
-It reads; it starts no process and writes no file. Its own module, not a
-sweep_runner flag, because sweep_runner takes its arguments by position: an
-older tree given an unknown flag would read it as the modem and the spec as
-the output file. A tree without this module fails with "No module named
-skywave.txgain_status" and does nothing else, which is how a launcher tells an
-older tree from this one.
+It reads; it starts no process and writes no file. (Importing sweep_runner
+makes BENCH_ROOT/logs; a directory that was not there before is removed again
+if it is still empty.) Its own module, not a sweep_runner flag, because
+sweep_runner takes its arguments by position: an older tree given an unknown
+flag would read it as the modem and the spec as the output file. A tree
+without this module fails with "No module named skywave.txgain_status" and
+does nothing else.
+
+That alone does not make a tree a legacy-only one. The commits between the
+change of default (RIG_GEN 9, which added skywave.txchain) and this module run
+rig by default and cannot say so. A launcher should treat "no
+skywave.txgain_status, but skywave.txchain is there" as a tree it cannot run,
+not as an older one.
 """
 import json
 import os
@@ -101,7 +111,7 @@ def status(modem, specs):
         sr.resolve_adapter(modem)
     except SystemExit as e:
         raise StatusError(str(e)) from None
-    chains, per_spec, problems = {}, [], []
+    chains, per_spec, problems, pinned_checked = {}, [], [], set()
     for spec in specs:
         cells = _load_cells(spec)
         in_spec = {}
@@ -121,6 +131,14 @@ def status(modem, specs):
                 sr._require_station_gains_declared(chain, env)
             except SystemExit as e:
                 problems.append(f"{where}: {e}")
+            if chain not in pinned_checked:
+                # about the environment's TXGAIN and the chain, not the cell:
+                # once per chain, in the start gate's own words
+                pinned_checked.add(chain)
+                try:
+                    sr._require_pinned_gain_declared(modem, chain, env)
+                except SystemExit as e:
+                    problems.append(f"the {chain} chain: {e}")
             c = chains.setdefault(chain, {"cells": 0, "runs": 0, "why": {},
                                           "env": env})
             c["cells"] += 1
@@ -177,16 +195,18 @@ def main(argv=None):
         made.append(d)
         d = os.path.dirname(d)
     try:
-        from skywave import sweep_runner as sr
         try:
+            try:
+                from skywave import sweep_runner as sr  # noqa: F401
+            except SystemExit as e:           # e.g. a malformed adapters.json
+                raise StatusError(f"sweep_runner cannot start here: {e}") from None
             answer = status(argv[0], argv[1:])
         finally:
-            if sr.LOGDIR == logs:
-                for d in made:                # deepest first
-                    try:
-                        os.rmdir(d)
-                    except OSError:
-                        break
+            for d in made:                    # deepest first; only if empty
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
     except StatusError as e:
         print(f"txgain_status: {e}", file=sys.stderr)
         return 2

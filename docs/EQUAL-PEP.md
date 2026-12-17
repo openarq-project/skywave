@@ -95,9 +95,12 @@ It prints one JSON object: for each chain the cells run, the gain file
 environment to calibrate that chain. It also lists cells that cannot run as
 written (an unknown chain name, `rig` named beside an FM port or a compliance
 switch). It reads and starts nothing. Run it with the campaign's environment
-and `BENCH_ROOT`. A tree older than this command fails with "No module named
-skywave.txgain_status"; such a tree has only the legacy file. The fields are
-listed at the top of `src/skywave/txgain_status.py`.
+and `BENCH_ROOT`. A tree without this command fails with "No module named
+skywave.txgain_status". If it also has no `skywave.txchain`, it is older than
+RIG_GEN 9 and runs `legacy` unless told otherwise. A tree that has
+`skywave.txchain` but not this command runs `rig` by default and cannot report
+it: a launcher should refuse such a tree, not treat it as an older one. The
+fields are listed at the top of `src/skywave/txgain_status.py`.
 
 `sweep_runner` reads the file for the chain each cell runs, including a cell that
 selects the chain through its spec `env` or a profile. A spec that uses `rig`

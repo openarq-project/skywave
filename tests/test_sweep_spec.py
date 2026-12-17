@@ -35,6 +35,14 @@ def _write_spec(tmp_path, cells):
     return str(spec)
 
 
+def _rig_calibrated(monkeypatch, tmp_path, modem="loopback", gain="1.5\n"):
+    """What a run on the DEFAULT chain (rig) needs: results/<modem>_txgain.rig.txt
+    under the runner's BENCH_ROOT (a missing rig gain file is fatal)."""
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir(exist_ok=True)
+    (tmp_path / "results" / f"{modem}_txgain.rig.txt").write_text(gain)
+
+
 def _run_main(monkeypatch, spec, out):
     # These tests exercise the spec/label/fade surface, not equal-drive
     # calibration; the loopback modem carries no txgain file. Opt out of the
@@ -107,6 +115,7 @@ def test_reps_of_the_same_cell_do_not_collide(tmp_path, monkeypatch):
 
 def _run_one_cell(tmp_path, monkeypatch, cell):
     """Drive run_cell against the in-process loopback adapter, logs into tmp_path."""
+    _rig_calibrated(monkeypatch, tmp_path)
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     out = tmp_path / "row.csv"
     with open(out, "w", newline="") as f:
@@ -170,6 +179,7 @@ class _FakePopen:
 
 def _run_cell_captured_env(tmp_path, monkeypatch, cell):
     """Drive run_cell with a stubbed subprocess; return the env it launched with."""
+    _rig_calibrated(monkeypatch, tmp_path)
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     seen = {}
 
@@ -362,6 +372,7 @@ def test_sim_log_differs_per_rep_and_per_cell(tmp_path, monkeypatch):
     # the whole point: two cells (or reps) must not share one truncated file
     monkeypatch.delenv("SIM_LOG", raising=False)
     seen = set()
+    _rig_calibrated(monkeypatch, tmp_path)
     for rep in range(2):
         monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
         out = tmp_path / f"r{rep}.csv"
@@ -483,8 +494,14 @@ def test_require_txgain_passes_when_txgain_file_present(tmp_path, monkeypatch):
     _clear_gain_env(monkeypatch)
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "freedata_txgain.rig.txt").write_text("1.6964")
+    sweep_runner.require_txgain_or_die("freedata")   # default chain (rig): must not raise
+    # the legacy chain, named, reads the historical file instead
+    legacy = {"SIM_TX_CHAIN": "legacy"}
+    with pytest.raises(SystemExit):
+        sweep_runner.require_txgain_or_die("freedata", legacy)
     (tmp_path / "results" / "freedata_txgain.txt").write_text("1.6964")
-    sweep_runner.require_txgain_or_die("freedata")   # must not raise
+    sweep_runner.require_txgain_or_die("freedata", legacy)
 
 
 def test_require_txgain_explicit_escapes_do_not_raise(tmp_path, monkeypatch):
@@ -492,7 +509,10 @@ def test_require_txgain_explicit_escapes_do_not_raise(tmp_path, monkeypatch):
     for k, v in (("TXGAIN", "1.5"), ("EQUAL_GAIN", "1"),
                  ("SKYW_ALLOW_UNCALIBRATED", "1")):
         _clear_gain_env(monkeypatch)
+        monkeypatch.delenv("SKYW_TXGAIN_CHAIN", raising=False)
         monkeypatch.setenv(k, v)
+        if k == "TXGAIN":       # a pinned gain on the default (rig) chain names its chain
+            monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
         sweep_runner.require_txgain_or_die("ardop")   # each escape: must not raise
 
 
@@ -556,7 +576,11 @@ def test_seed_column_is_in_the_schema():
 def test_txgain_file_is_per_tx_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     res = tmp_path / "results"
-    assert sweep_runner.txgain_path("vara", {}) == str(res / "vara_txgain.txt")
+    # unset names no chain: the default rule is rig (legacy only for an FM port or
+    # a compliance run, which keep the historical file)
+    assert sweep_runner.txgain_path("vara", {}) == str(res / "vara_txgain.rig.txt")
+    assert sweep_runner.txgain_path("vara", {"SIM_FM_PORT": "micspk"}) == \
+        str(res / "vara_txgain.txt")
     assert sweep_runner.txgain_path("vara", {"SIM_TX_CHAIN": "legacy"}) == \
         str(res / "vara_txgain.txt")
     assert sweep_runner.txgain_path("vara", {"SIM_TX_CHAIN": " RIG "}) == \
@@ -585,15 +609,18 @@ def test_rig_cell_never_takes_the_legacy_gain(tmp_path, monkeypatch):
     (tmp_path / "results").mkdir()
     (tmp_path / "results" / "vara_txgain.txt").write_text("1.6964\n")
     rig = {"SIM_TX_CHAIN": "rig"}
-    assert sweep_runner.modem_txgain("vara", {}) == "1.6964"
-    with pytest.raises(SystemExit) as e:               # a cell `env` selecting rig
-        sweep_runner.modem_txgain("vara", rig)
-    assert "vara_txgain.rig.txt" in str(e.value) and "UNCALIBRATED" in str(e.value)
-    with pytest.raises(SystemExit):                    # and the campaign-start gate
-        sweep_runner.require_txgain_or_die("vara", rig)
+    legacy = {"SIM_TX_CHAIN": "legacy"}                # legacy NAMED: unset is rig now
+    assert sweep_runner.modem_txgain("vara", legacy) == "1.6964"
+    for named_or_default in (rig, {}):                 # a cell `env` selecting rig, or none
+        with pytest.raises(SystemExit) as e:
+            sweep_runner.modem_txgain("vara", named_or_default)
+        assert "vara_txgain.rig.txt" in str(e.value) and "UNCALIBRATED" in str(e.value)
+        with pytest.raises(SystemExit):                # and the campaign-start gate
+            sweep_runner.require_txgain_or_die("vara", named_or_default)
     (tmp_path / "results" / "vara_txgain.rig.txt").write_text("1.4142\n")
     assert sweep_runner.modem_txgain("vara", rig) == "1.4142"
-    assert sweep_runner.modem_txgain("vara", {}) == "1.6964"
+    assert sweep_runner.modem_txgain("vara", {}) == "1.4142"
+    assert sweep_runner.modem_txgain("vara", legacy) == "1.6964"
     sweep_runner.require_txgain_or_die("vara", rig)    # must not raise
 
 
@@ -610,11 +637,13 @@ def test_rig_cell_uncalibrated_escapes(tmp_path, monkeypatch):
 
 def test_legacy_cell_without_a_file_still_runs_at_unity(tmp_path, monkeypatch):
     """Unchanged: run_cell on an uncalibrated legacy tree takes 1.0 (main()'s
-    require_txgain_or_die is what stops a campaign)."""
+    require_txgain_or_die is what stops a campaign). The legacy chain is NAMED:
+    only legacy falls back to unity, an unset chain is rig and refuses."""
     _clear_gain_env(monkeypatch)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     assert sweep_runner.modem_txgain("vara") == "1.0"
-    assert sweep_runner.modem_txgain("vara", {}) == "1.0"
+    assert sweep_runner.modem_txgain("vara", {"SIM_TX_CHAIN": "legacy"}) == "1.0"
 
 
 def test_tx_chain_column_reads_the_sims_own_report():
@@ -627,30 +656,32 @@ def test_tx_chain_column_reads_the_sims_own_report():
 
 def test_present_but_empty_tx_chain_beats_the_profile(tmp_path, monkeypatch):
     """channel_sim applies a profile with setdefault: SIM_TX_CHAIN="" is PRESENT,
-    so the profile's chain is not applied and the sim runs legacy. The runner must
-    agree, or it would hand a legacy run the rig gain."""
+    so the profile's chain is not applied and the sim runs the default chain (an
+    empty name names none: rig). The runner must agree, or it would hand that run
+    the profile's chain's gain. The profile says legacy so the two are told apart."""
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
-    prof = tmp_path / "rigged.toml"
-    prof.write_text('[tx]\nchain = "rig"\n')
+    prof = tmp_path / "legacy.toml"
+    prof.write_text('[tx]\nchain = "legacy"\n')
     assert sweep_runner.resolved_tx_chain(
-        {"SIM_PROFILE": str(prof), "SIM_TX_CHAIN": ""}) == "legacy"
-    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": str(prof)}) == "rig"
+        {"SIM_PROFILE": str(prof), "SIM_TX_CHAIN": ""}) == "rig"
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": str(prof)}) == "legacy"
 
 
 def test_relative_profile_is_resolved_where_the_sim_runs(tmp_path, monkeypatch):
     """The sim runs with cwd=BENCH_ROOT. A relative SIM_PROFILE that exists only
-    there must resolve; one that exists nowhere must not stop a legacy campaign
-    at start-up (the sim reports it)."""
+    there must resolve (it says legacy, so the default rule cannot fake it); one
+    that exists nowhere resolves by the default rule (rig) and must not stop a
+    campaign at start-up (the sim reports it)."""
     root, elsewhere = tmp_path / "bench", tmp_path / "elsewhere"
     root.mkdir(); elsewhere.mkdir()
-    (root / "p.toml").write_text('[tx]\nchain = "rig"\n')
+    (root / "p.toml").write_text('[tx]\nchain = "legacy"\n')
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(root))
     monkeypatch.chdir(elsewhere)
-    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "p.toml"}) == "rig"
-    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "missing.toml"}) == "legacy"
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "p.toml"}) == "legacy"
+    assert sweep_runner.resolved_tx_chain({"SIM_PROFILE": "missing.toml"}) == "rig"
     _clear_gain_env(monkeypatch)
     (root / "results").mkdir()
-    (root / "results" / "vara_txgain.txt").write_text("1.5\n")
+    (root / "results" / "vara_txgain.rig.txt").write_text("1.5\n")
     sweep_runner.require_txgain_or_die("vara", {"SIM_PROFILE": "missing.toml"})
 
 
@@ -661,10 +692,12 @@ def test_pinned_txgain_under_rig_must_name_its_chain(tmp_path, monkeypatch):
     _clear_gain_env(monkeypatch)
     monkeypatch.delenv("SKYW_TXGAIN_CHAIN", raising=False)
     monkeypatch.setenv("TXGAIN", "1.6964")
-    sweep_runner.require_txgain_or_die("vara", {})                  # legacy: unchanged
-    with pytest.raises(SystemExit) as e:
-        sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
-    assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
+    # legacy (NAMED: unset is rig now): unchanged
+    sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "legacy"})
+    for rig_env in ({"SIM_TX_CHAIN": "rig"}, {}):       # named, or the default
+        with pytest.raises(SystemExit) as e:
+            sweep_runner.require_txgain_or_die("vara", rig_env)
+        assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
     monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "legacy")
     with pytest.raises(SystemExit):
         sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
@@ -683,9 +716,9 @@ def test_calibration_peak_is_the_pa_input_under_rig():
 def test_cell_env_carries_the_cells_chain(monkeypatch):
     monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
     monkeypatch.delenv("SIM_PROFILE", raising=False)
-    cells = [{"sigma": 0}, {"sigma": 0, "env": {"SIM_TX_CHAIN": "rig"}}]
+    cells = [{"sigma": 0}, {"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}]
     assert [sweep_runner.resolved_tx_chain(sweep_runner.cell_env(c)) for c in cells] == \
-        ["legacy", "rig"]
+        ["rig", "legacy"]
 
 
 def test_resumed_corpus_keeps_its_own_header(tmp_path, capsys):
@@ -731,7 +764,7 @@ def _fake_calibration(monkeypatch, tmp_path, stats_by_dir):
 
 
 def test_calibrate_pep_legacy_writes_the_historical_file(tmp_path, monkeypatch):
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # the legacy file is the subject
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     _fake_calibration(monkeypatch, tmp_path, {
         ".11": {"robust_peak": 17232, "papr_robust_db": 11.4},
@@ -759,15 +792,12 @@ def test_calibrate_pep_rig_uses_the_pa_input_peak_and_its_own_file(tmp_path, mon
 
 @pytest.mark.parametrize("env_chain,stats", [
     ("rig", {"robust_peak": 17232}),                               # sim ran legacy
-    (None, {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 30000}),
+    ("legacy", {"tx_chain": "rig", "robust_peak": 32767, "pa_in_robust_peak": 30000}),
 ], ids=["asked-rig-ran-legacy", "asked-legacy-ran-rig"])
 def test_calibrate_pep_refuses_a_chain_mismatch(tmp_path, monkeypatch, capsys,
                                                 env_chain, stats):
     monkeypatch.delenv("SIM_PROFILE", raising=False)
-    if env_chain:
-        monkeypatch.setenv("SIM_TX_CHAIN", env_chain)
-    else:
-        monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", env_chain)
     _fake_calibration(monkeypatch, tmp_path, {".11": stats})
     assert sweep_runner.calibrate_pep(
         "loopback", conditions=sweep_runner.STRESS_LADDER) == 1
@@ -806,6 +836,8 @@ def test_rig_cell_without_rig_calibration_stops_at_load(tmp_path, monkeypatch):
 
 def test_resumed_old_corpus_gets_a_manifest_that_matches_it(tmp_path, monkeypatch):
     from skywave.results_schema import read_manifest
+    # a legacy campaign resumed: a rig run refuses a corpus without tx_chain
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
@@ -833,13 +865,15 @@ def test_pinned_txgain_declaration_is_checked_both_ways(tmp_path, monkeypatch):
     monkeypatch.setenv("TXGAIN", "1.4142")
     monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
     sweep_runner.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    sweep_runner.require_txgain_or_die("vara", {})   # unset is rig: the declaration fits
+    legacy = {"SIM_TX_CHAIN": "legacy"}              # legacy NAMED: the declaration is wrong
     with pytest.raises(SystemExit) as e:
-        sweep_runner.require_txgain_or_die("vara", {})
+        sweep_runner.require_txgain_or_die("vara", legacy)
     assert "two chains" in str(e.value)
     monkeypatch.delenv("TXGAIN")                    # not pinned: the declaration is inert
     (tmp_path / "results").mkdir()
     (tmp_path / "results" / "vara_txgain.txt").write_text("1.5\n")
-    sweep_runner.require_txgain_or_die("vara", {})
+    sweep_runner.require_txgain_or_die("vara", legacy)
 
 
 def _scripted_cell(tmp_path, monkeypatch, cell, lines=("RESULT 512/512 B in 4.0s\n",),
@@ -876,8 +910,13 @@ def test_run_cell_refuses_an_undeclared_pinned_gain_on_a_rig_cell(tmp_path, monk
     with pytest.raises(SystemExit) as e:
         _scripted_cell(tmp_path, monkeypatch, cell)
     assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
-    row = _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
-    assert row["txgain"] == "1.6964"                 # the legacy cell is unchanged
+    with pytest.raises(SystemExit) as e:             # an unset chain is rig: same refusal
+        _scripted_cell(tmp_path, monkeypatch, {"sigma": 0, "payload": 512, "timeout": 60})
+    assert "SKYW_TXGAIN_CHAIN=rig" in str(e.value)
+    row = _scripted_cell(tmp_path, monkeypatch,      # the legacy cell (NAMED) is unchanged
+                         {"sigma": 0, "payload": 512, "timeout": 60,
+                          "env": {"SIM_TX_CHAIN": "legacy"}})
+    assert row["txgain"] == "1.6964"
 
 
 def test_run_cell_says_when_the_sim_ran_another_chain(tmp_path, monkeypatch, capsys):
@@ -886,7 +925,8 @@ def test_run_cell_says_when_the_sim_ran_another_chain(tmp_path, monkeypatch, cap
     _clear_gain_env(monkeypatch)
     monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
     monkeypatch.setenv("SKYW_ALLOW_UNCALIBRATED", "1")
-    cell = {"sigma": 0, "payload": 512, "timeout": 60}
+    # the drive is chosen for legacy (NAMED: unset would be rig); the sim reports rig
+    cell = {"sigma": 0, "payload": 512, "timeout": 60, "env": {"SIM_TX_CHAIN": "legacy"}}
     row = _scripted_cell(tmp_path, monkeypatch, cell, stats={".11": {
         "n": 1000, "duty": 1.0, "act_rms": 5000.0, "robust_peak": 20000,
         "tx_chain": "rig"}})
@@ -1201,7 +1241,7 @@ def test_rig_ladder_without_percentiles_still_calibrates(tmp_path, monkeypatch):
 def test_legacy_calibration_is_untouched_by_the_rig_rules(tmp_path, monkeypatch, capsys):
     """Legacy: a plain run still writes, a ladder rung with no statistics is still
     skipped, there is no record file, and the output is what it was."""
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # legacy calibration is the subject
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     leg = {".11": {"robust_peak": 17232, "papr_robust_db": 11.4}}
     _fake_calibration(monkeypatch, tmp_path, leg)
@@ -1241,7 +1281,7 @@ _SILENT = {"robust_peak": 32768, "papr_robust_db": 55.0, "duty": 6.8e-07, "n": 9
 
 def test_calibration_ignores_a_direction_that_never_transmitted(tmp_path, monkeypatch,
                                                               capsys):
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # asserts the legacy gain file
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     _fake_calibration(monkeypatch, tmp_path, {
         ".11": {"robust_peak": 17232, "papr_robust_db": 11.4, "duty": 0.31},
@@ -1268,7 +1308,7 @@ def test_a_small_but_real_duty_still_counts(tmp_path, monkeypatch):
     """The floor is the wrapper's 1e-3. An ACK-only station keys a few percent of
     the run; the least active live direction in thirteen bench calibrations was
     0.054. Both are measured as before."""
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # asserts the legacy gain file
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     _fake_calibration(monkeypatch, tmp_path, {
         ".11": {"robust_peak": 17232, "duty": 0.31},
@@ -1360,7 +1400,7 @@ def test_a_rig_ladder_rung_that_connected_but_did_not_finish_counts(tmp_path, mo
 def test_legacy_calibration_says_when_a_rung_did_not_connect(tmp_path, monkeypatch,
                                                            capsys):
     """Legacy keeps writing (its rules are not changed), but says so."""
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # legacy rules are the subject
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     _calibration_with_rcs(monkeypatch, tmp_path,
                           {".11": {"robust_peak": 17232, "papr_robust_db": 11.4}},
@@ -1379,10 +1419,11 @@ def test_calibration_tells_the_adapter_when_the_hard_kill_falls(tmp_path, monkey
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     monkeypatch.delenv("SKYW_KILL_PAD_EXTRA", raising=False)
     seen = []
-    _calibration_with_rcs(monkeypatch, tmp_path, {".11": {"robust_peak": 17232}}, {},
-                          seen_env=seen)
+    # default chain (rig): only a ladder writes a gain, from rig statistics
+    _calibration_with_rcs(monkeypatch, tmp_path, {".11": _RIG_LIVE}, {}, seen_env=seen)
     t0 = time.time()
-    assert sweep_runner.calibrate_pep("loopback", payload=1500, timeout=120) == 0
+    assert sweep_runner.calibrate_pep("loopback", payload=1500, timeout=120,
+                                      conditions=sweep_runner.STRESS_LADDER) == 0
     kill_at = float(seen[0]["SKYW_KILL_AT"])
     # 120 s + loopback's 30 s pad; the value is written to the millisecond
     assert t0 + 150 - 0.001 <= kill_at <= time.time() + 150 + 0.001
@@ -1443,6 +1484,7 @@ def _refusing_cell(tmp_path, monkeypatch, lines, rc):
             self.returncode = rc
             return rc
 
+    _rig_calibrated(monkeypatch, tmp_path)
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())

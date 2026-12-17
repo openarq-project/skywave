@@ -15,7 +15,8 @@ from conftest import load_sim, make_link, feed, tone_block
 
 
 def test_full_duplex_delay_is_exact_shift():
-    cs = load_sim(SIM_LINK_DELAY_MS=30)          # 1440 samples > one block
+    # legacy chain named: exact sample shift; rig adds its own PA delay
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_LINK_DELAY_MS=30)          # 1440 samples > one block
     d = cs.LINK_DELAY_SAMP
     assert d == int(round(0.030 * cs.FS))
     link = make_link(cs)

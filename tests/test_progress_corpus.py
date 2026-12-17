@@ -40,6 +40,10 @@ class _FakePopen:
 def _run_cell(tmp_path, monkeypatch, lines, cell=None):
     """Drive run_cell over a scripted adapter output; return (row, logdir)."""
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    # the default chain is rig now: it needs the modem's rig gain file under BENCH_ROOT
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir(exist_ok=True)
+    (tmp_path / "results" / "loopback_txgain.rig.txt").write_text("1.0\n")
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
     monkeypatch.setattr(sweep_runner.sp, "Popen",
@@ -177,6 +181,10 @@ def test_cell_log_is_readable_while_the_cell_is_still_running(tmp_path, monkeypa
     the difference is observable.
     """
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    # the default chain is rig now: it needs the modem's rig gain file under BENCH_ROOT
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir(exist_ok=True)
+    (tmp_path / "results" / "loopback_txgain.rig.txt").write_text("1.0\n")
     monkeypatch.setattr(sweep_runner.sp, "run",
                         lambda *a, **k: type("P", (), {"returncode": 1})())
     seen = {}

@@ -7,7 +7,8 @@ from conftest import load_sim, make_link, feed, interleave
 
 
 def test_rapp_pa_formula_golden():
-    cs = load_sim(SIM_PA_P=2, SIM_PA_VSAT=16000)
+    # legacy chain named: sample-exact legacy PA/clip and stats
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_PA_P=2, SIM_PA_VSAT=16000)
     link = make_link(cs)
     x = np.linspace(-30000, 30000, cs.NSAMP).astype("<i2")
     y = feed(link, x).astype(np.float64)
@@ -18,7 +19,8 @@ def test_rapp_pa_formula_golden():
 
 def test_hard_clip_and_nclip_counter():
     """PEP hard clip must count clipped samples (clip_frac was a dead 0)."""
-    cs = load_sim(TXGAIN=2.0)
+    # legacy chain named: sample-exact legacy PA/clip and stats
+    cs = load_sim(SIM_TX_CHAIN="legacy", TXGAIN=2.0)
     link = make_link(cs, stats_path="")
     x = np.full(cs.NSAMP, 20000, dtype="<i2")     # *2.0 -> 40000, clips to 32767
     y = feed(link, x)
@@ -31,7 +33,8 @@ def test_hard_clip_and_nclip_counter():
 
 
 def test_rapp_nclip_counts_past_vsat():
-    cs = load_sim(SIM_PA_P=2, SIM_PA_VSAT=16000)
+    # legacy chain named: sample-exact legacy PA/clip and stats
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_PA_P=2, SIM_PA_VSAT=16000)
     link = make_link(cs)
     x = np.zeros(cs.NSAMP, dtype="<i2")
     x[:100] = 20000                                # 100 samples beyond Vsat
@@ -41,7 +44,8 @@ def test_rapp_nclip_counts_past_vsat():
 
 def test_clip_frac_reported_in_stats(tmp_path):
     stats = str(tmp_path / "np_stats.json")
-    cs = load_sim(TXGAIN=2.0)
+    # legacy chain named: sample-exact legacy PA/clip and stats
+    cs = load_sim(SIM_TX_CHAIN="legacy", TXGAIN=2.0)
     link = make_link(cs, stats_path=stats)
     x = np.full(cs.NSAMP, 20000, dtype="<i2")
     feed(link, x)
@@ -67,7 +71,8 @@ def test_robust_peak_skips_cold_start_transient():
 def test_act_rms_and_papr_math(tmp_path):
     """act_rms gates on ACT_THRESH and the PAPR figures follow from peak/act_rms."""
     stats = str(tmp_path / "s.json")
-    cs = load_sim()
+    # legacy chain named: sample-exact legacy PA/clip and stats
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     link = make_link(cs, stats_path=stats)
     x = np.zeros(cs.NSAMP, dtype="<i2")
     x[: cs.NSAMP // 2] = 1000                      # active half; silence below thresh

@@ -42,12 +42,15 @@ and PRE-SSB (ch's convention), so the number is defined by --No and the input le
 alone. The SSB stage is a Butterworth bandpass (matches channel_sim's RigBPF), not
 ch's exact FIR; use --ssbfilt 0 for a filter-free A/B against ch.
 
-TX CHAIN. By default (`--tx-chain legacy`) the transmit side is gain, then
+TX CHAIN. `--tx-chain rig`, the default since RIG_GEN 9, is the order of a real
+SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig. Under
+`--tx-chain legacy` (the default until then) the transmit side is gain, then
 --pa-rapp applied to each audio SAMPLE or --clip applied to the analytic magnitude,
 with no transmit filter and no ALC (--ssbfilt is the RECEIVE filter). That is the
 codec2 `ch` shape, and a memoryless curve on audio samples makes in-band harmonics
-(3f, 2f1+f2) an RF power amplifier cannot make. `--tx-chain rig` is the order of a
-real SSB transmitter, the same chain as channel_sim's SIM_TX_CHAIN=rig:
+(3f, 2f1+f2) an RF power amplifier cannot make. Name `--tx-chain legacy` to compare
+the output sample for sample with the input or with `ch`: the rig chain filters
+and delays the signal. The rig chain:
 
     gain -> TX SSB filter -> ALC -> PA on the RF envelope -> stats -> channel
 
@@ -245,9 +248,10 @@ def build_parser():
     p.add_argument("--seed", type=int, default=1234, help="RNG seed (deterministic)")
     p.add_argument("--dur", type=float, default=1200.0, help="fade pre-gen seconds (wraps after)")
     p.add_argument("--pa-rapp", default=None, metavar="P[,VSAT]", help="Rapp soft-PA")
-    p.add_argument("--tx-chain", default="legacy", choices=("legacy", "rig"),
-                   help="transmit chain: legacy (PA on audio samples, no TX filter) "
-                        "or rig (TX filter -> ALC -> PA on the RF envelope)")
+    p.add_argument("--tx-chain", default=None, choices=("legacy", "rig"),
+                   help="transmit chain: rig (TX filter -> ALC -> PA on the RF "
+                        "envelope; the default since RIG_GEN 9) or legacy (PA on "
+                        "audio samples, no TX filter; the default until then)")
     p.add_argument("--tx-ssbfilt", default=None, metavar="LO,HI|off",
                    help="rig: transmit SSB filter band Hz (default 150,2900)")
     # The rig-chain flags all start --tx-, so they cannot make an abbreviation of
@@ -317,6 +321,9 @@ def main(argv=None):
             channel_profile.load_profile(prelim.profile))
         p.set_defaults(**from_profile)
     a = p.parse_args(argv)
+    if a.tx_chain is None:             # neither the command line nor a profile named one
+        from skywave import txchain
+        a.tx_chain = txchain.DEFAULT_TX_CHAIN
     # set_defaults bypasses argparse's `choices`, so a profile's chain is checked here
     if a.tx_chain not in ("legacy", "rig"):
         sys.exit(f"hfchan: unknown transmit chain '{a.tx_chain}' (profile [tx] chain "

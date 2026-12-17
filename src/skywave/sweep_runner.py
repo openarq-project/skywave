@@ -43,12 +43,14 @@ run without it reproduces a pre-2026-07-29 corpus byte-for-byte.
 
 Usage: skywave-sweep <modem> <cells.json> <out.csv> [tag]
        skywave-sweep --calibrate-pep <modem> [target_dbfs] [payload] [timeout]
-         (measure the modem's clean TX peak and write results/<modem>_txgain.txt so it
-          is driven at equal PEP across modems; see docs/EQUAL-PEP.md)
+         (measure the modem's clean TX peak; under SIM_TX_CHAIN=legacy, and for an
+          FM-port run, write results/<modem>_txgain.txt so it is driven at equal PEP
+          across modems; see docs/EQUAL-PEP.md)
        skywave-sweep --calibrate-pep-stressed <modem> [target_dbfs]
          (same, but the MAX peak over a clean/AWGN/fading ladder, so a slower mode with a
-          higher peak is not missed -- slower, more thorough. Under SIM_TX_CHAIN=rig
-          this is the ONLY form that writes a gain file: the plain run measures and
+          higher peak is not missed -- slower, more thorough. Under the rig transmit
+          chain, the default for a sideband run, this is the ONLY form that writes a
+          gain file (results/<modem>_txgain.rig.txt): the plain run measures and
           prints, and writes nothing)
   (equivalently `python -m skywave.sweep_runner ...` from a source checkout.)
   modem: a key in the adapter registry — the built-ins (loopback, mercury, armstrong,
@@ -230,30 +232,42 @@ def snr3k_measured(act_rms, sigma):
 
 def resolved_tx_chain(env=None):
     """The transmit chain channel_sim will run for `env` (default: the process
-    environment): SIM_TX_CHAIN, else a SIM_PROFILE's `[tx] chain`, else legacy.
-    Mirrors channel_sim's own resolution:
+    environment): SIM_TX_CHAIN, else a SIM_PROFILE's `[tx] chain`, else the
+    default rule (skywave.txchain: rig, or legacy for an FM-port or a compliance
+    run). Mirrors channel_sim's own resolution:
       * the profile is applied with setdefault, so a SIM_TX_CHAIN that is PRESENT
-        wins even when it is empty (empty = legacy), and only an absent one lets
-        the profile speak;
+        wins even when it is empty (empty names no chain: the default rule), and
+        only an absent one lets the profile speak;
+      * a profile carries no FM port and no compliance switch (channel_profile
+        maps neither), so those two are read from `env` alone;
       * the sim runs with cwd=BENCH_ROOT, so a relative SIM_PROFILE path is looked
         up there, not in the runner's own cwd.
-    A profile that cannot be read resolves to legacy rather than raising: the sim
-    will refuse it itself, and this lookup must not change what an existing
-    legacy campaign does at start-up."""
+    A profile that cannot be read resolves by the default rule rather than
+    raising: the sim will refuse it itself."""
+    from skywave import txchain
     env = os.environ if env is None else env
-    if "SIM_TX_CHAIN" in env:
-        return env["SIM_TX_CHAIN"].strip().lower() or "legacy"
     prof = env.get("SIM_PROFILE", "").strip()
-    if not prof:
-        return "legacy"
+    if "SIM_TX_CHAIN" in env or not prof:
+        return txchain.resolve_tx_chain(env)
     from skywave import channel_profile
     at_root = prof if os.path.isabs(prof) else os.path.join(BENCH_ROOT, prof)
     try:
         loaded = channel_profile.load_profile(at_root if os.path.exists(at_root) else prof)
     except (OSError, ValueError, SystemExit):
-        return "legacy"
+        return txchain.default_tx_chain(env)
     return (channel_profile.to_sim_env(loaded).get("SIM_TX_CHAIN", "").strip().lower()
-            or "legacy")
+            or txchain.default_tx_chain(env))
+
+
+def _chain_words(chain, env=None):
+    """How a message refers to the chain a run resolved to, and what else the
+    reader could run: a caller who named no chain did not choose it."""
+    from skywave import txchain
+    env = os.environ if env is None else env
+    if txchain.chain_is_named(env) or chain == "legacy":
+        return f"SIM_TX_CHAIN={chain}"
+    return (f"the {chain} transmit chain (the default when no SIM_TX_CHAIN is named; "
+            f"SIM_TX_CHAIN=legacy runs the older chain)")
 
 
 def txgain_path(modem, env=None):
@@ -331,7 +345,7 @@ def require_txgain_or_die(modem, env=None):
         if said != chain:
             raise SystemExit(
                 f"sweep_runner: TXGAIN={os.environ['TXGAIN']} is pinned by the caller "
-                f"and the transmit chain is SIM_TX_CHAIN={chain}. A gain calibrated "
+                f"and the transmit chain is {_chain_words(chain, env)}. A gain calibrated "
                 f"for the legacy chain is not valid here. If this TXGAIN was chosen "
                 f"for {chain} (from results/{modem}_txgain.{chain}.txt, or a "
                 f"deliberate drive), set SKYW_TXGAIN_CHAIN={chain}; otherwise unset "
@@ -344,11 +358,17 @@ def require_txgain_or_die(modem, env=None):
     msg = (f"no {path} and TXGAIN unset -- would run {modem} UNCALIBRATED at "
            f"TXGAIN=1.0, silently breaking the equal-drive comparison. Fix: set "
            f"BENCH_ROOT to the campaign root (or run from it) so "
-           f"results/{os.path.basename(path)} resolves; or pass TXGAIN=<gain>; or set "
-           f"SKYW_ALLOW_UNCALIBRATED=1 for a DELIBERATE uncalibrated smoke.")
+           f"results/{os.path.basename(path)} resolves; or pass TXGAIN=<gain>"
+           + ("" if chain == "legacy" else f" with SKYW_TXGAIN_CHAIN={chain}")
+           + "; or set SKYW_ALLOW_UNCALIBRATED=1 for a DELIBERATE uncalibrated smoke.")
     if chain != "legacy":
-        msg += (f" (SIM_TX_CHAIN={chain} has its own calibration: run "
-                f"--calibrate-pep-stressed with SIM_TX_CHAIN={chain} set. The legacy "
+        # name the chain in the command only when this run had to name it
+        unnamed = {k: v for k, v in (os.environ if env is None else env).items()
+                   if k != "SIM_TX_CHAIN"}
+        how = "" if resolved_tx_chain(unnamed) == chain else f"SIM_TX_CHAIN={chain} "
+        msg += (f" (This run uses {_chain_words(chain, env)}, which has its own "
+                f"calibration: run `{how}skywave-sweep --calibrate-pep-stressed {modem}` "
+                f"in the same environment to write {os.path.basename(path)}. The legacy "
                 f"{modem}_txgain.txt is not valid for it.)")
     if os.environ.get("SKYW_ALLOW_UNCALIBRATED", "0").strip() == "1":
         print(f"WARNING (SKYW_ALLOW_UNCALIBRATED=1): {msg}", flush=True)

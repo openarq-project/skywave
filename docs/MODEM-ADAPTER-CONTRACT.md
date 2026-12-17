@@ -25,7 +25,7 @@ input surface (grow *that*, not ad-hoc `os.environ.get` calls in adapter code).
 | argv[0] | `payload_bytes` | bytes to transfer A→B | 4096 |
 | argv[1] | `timeout_s` | transfer deadline (excludes connect) | 120 |
 | env | `SIGMA` | AWGN std, int16 LSBs (0 = clean); passed through to `channel_sim` | 0 |
-| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.txt`; `_txgain.rig.txt` under `SIM_TX_CHAIN=rig`) | 1.0 |
+| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.rig.txt`; `_txgain.txt` under `SIM_TX_CHAIN=legacy` and for FM-port runs) | none under `rig` (the run stops); 1.0 under `legacy` |
 | env | `SEED` | RNG seed; the framework varies it per rep | 1234 |
 | env | `NP_STATS` | signal-stats sidecar prefix `channel_sim` writes (feeds per-row snr3k) | "" |
 | env | `SIM_HALF_DUPLEX` | 1 = HD keying in the channel | 0 |
@@ -118,11 +118,13 @@ Downstream tooling should prefer this; the RESULT line stays for the current par
    relative `script` resolves against the registry file's own directory, so you ship the
    adapter alongside its registry. Then `skywave-sweep mymodem <spec.json> <out.csv>`
    drives it; an unknown name prints the known list. `BENCH_ROOT` sets the artifact/cwd root.
-4. Optionally calibrate its drive to equal PEP: `skywave-sweep --calibrate-pep <mymodem>`
-   writes `results/<mymodem>_txgain.txt`, applied automatically in every cross-modem
-   campaign so all modems transmit at a matched peak power. See docs/EQUAL-PEP.md.
-   (Under `SIM_TX_CHAIN=rig` use `--calibrate-pep-stressed`: the plain form measures
-   but writes no gain file there.)
+4. Calibrate its drive to equal PEP: `skywave-sweep --calibrate-pep-stressed <mymodem>`
+   writes `results/<mymodem>_txgain.rig.txt`, the gain file of the default `rig`
+   transmit chain, applied automatically in every cross-modem campaign so all modems
+   transmit at a matched peak power. See docs/EQUAL-PEP.md. A sideband run stops
+   without that file. The plain `--calibrate-pep` form measures but writes no gain
+   file under `rig`. Under `SIM_TX_CHAIN=legacy`, and for an FM-port run, either form
+   writes `results/<mymodem>_txgain.txt`, and a run without it uses 1.0.
 
 Nothing else changes: the channel, transports, A/B drivers, and scoring are all reused.
 

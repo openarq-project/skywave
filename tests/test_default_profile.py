@@ -23,8 +23,9 @@ def test_gen7_shipped_defaults_are_realistic_profile():
     assert cs.LINK_DELAY_MS == 3.0
     assert cs.TR_KEY_MS == 15.0
     assert cs.TR_UNKEY_MS == 25.0
+    assert cs.TX_CHAIN == "rig"          # the generation-9 default; legacy must be named
 
 
-def test_rig_gen_is_8():
+def test_rig_gen_is_9():
     from skywave.rig_version import RIG_GEN
-    assert RIG_GEN == 8
+    assert RIG_GEN == 9

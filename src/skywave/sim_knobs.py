@@ -107,7 +107,7 @@ KNOBS = (
     ("SIM_PA_VSAT", "Transmitter and rig", "value", "LSB",
      "power-amp saturation level for the SIM_PA_P soft-clip model [32767]"),
     ("SIM_TX_CHAIN", "Transmitter and rig", "value", "NAME",
-     "transmit chain order: legacy, or rig (TX filter, then ALC, then an RF-envelope PA) [legacy]"),
+     "transmit chain: rig (TX filter, ALC, RF-envelope PA) or legacy [rig; legacy if FM/compliance]"),
     ("SIM_PA_SIDEBAND", "Transmitter and rig", "value", "NAME",
      "with SIM_TX_CHAIN=rig: ssb keeps the PA distortion's wanted sideband, fold folds both [ssb]"),
     ("SIM_RIG_BPF", "Transmitter and rig", "value", "NAME",

@@ -120,7 +120,9 @@ def test_hfchan_profile_applies_noise_and_fade(tmp_path):
     n = 8000 * 3
     (5000.0 * np.sin(2 * np.pi * 1000 * np.arange(n) / 8000)).astype("<i2").tofile(inp)
     prof = _write(tmp_path, "[noise]\nsigma = 800\n")
-    hfchan.main([str(inp), str(outp), "--profile", prof, "--ssbfilt", "0", "--quiet"])
+    # legacy named: out - in is the added noise only when the chain adds no delay
+    hfchan.main([str(inp), str(outp), "--profile", prof, "--tx-chain", "legacy",
+                 "--ssbfilt", "0", "--quiet"])
     x = np.fromfile(inp, dtype="<i2").astype(np.float64)
     y = np.fromfile(outp, dtype="<i2").astype(np.float64)
     m = min(len(x), len(y))
@@ -134,8 +136,9 @@ def test_hfchan_cli_flag_overrides_profile(tmp_path):
     (5000.0 * np.sin(2 * np.pi * 1000 * np.arange(8000 * 3) / 8000)).astype("<i2").tofile(inp)
     prof = _write(tmp_path, "[noise]\nsigma = 800\n")
     # profile says 800, CLI --sigma 3000 must win
+    # legacy named: out - in is the added noise only when the chain adds no delay
     hfchan.main([str(inp), str(outp), "--profile", prof, "--sigma", "3000",
-                 "--ssbfilt", "0", "--quiet"])
+                 "--tx-chain", "legacy", "--ssbfilt", "0", "--quiet"])
     x = np.fromfile(inp, dtype="<i2").astype(np.float64)
     y = np.fromfile(outp, dtype="<i2").astype(np.float64)
     m = min(len(x), len(y))

@@ -10,8 +10,9 @@ playbacks, and applies the on-air transform in between:
     B_TX (cap plughw:4,1) --/                 \\-> A_RX (play plughw:3,0)
 
 Per direction the channel is:  level(gain->PEP clip) -> [fade] -> [delay] -> +AWGN.
-(The transmit side in full, and its two orders -- the default `legacy` and the
-real-transmitter order SIM_TX_CHAIN=rig -- are described at SIM_TX_CHAIN below.)
+(That line is the older `legacy` transmit order. The transmit side in full, and
+its two orders -- `rig`, the real-transmitter order and the default for a sideband
+run, and `legacy` -- are described at SIM_TX_CHAIN below.)
 Half-duplex keying/collision, link delay and Watterson fade are added in later phases;
 PHASE 0 is a behavior-equivalent passthrough of the current dual-pipe AWGN rig
 (B_RX = clip(gain*A_TX)+noise, A_RX = clip(gain*B_TX)+noise), so it is a pure regression.
@@ -211,13 +212,18 @@ STATS_SKIP_BLOCKS = int(os.environ.get("SIM_STATS_SKIP_BLOCKS", "8").strip() or 
 PA_P = float(os.environ.get("SIM_PA_P", "0").strip() or "0")
 PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 # SIM_TX_CHAIN: the ORDER of the transmit chain, and which PA model runs in it.
-#   legacy (default)  gain -> ALC -> PA on audio samples -> int16 rail -> TX stats
-#                     -> keying, and only then the TX rig filter (in deliver_block).
-#                     Every corpus so far ran this; unset stays byte-identical.
 #   rig               gain -> TX rig filter -> ALC -> envelope PA -> TX stats ->
 #                     keying. The order of a real SSB transmitter: the exciter's
 #                     sideband filter comes first, the ALC acts on the filtered
 #                     signal, the PA is last. See Link._tx_shape_rig.
+#   legacy            gain -> ALC -> PA on audio samples -> int16 rail -> TX stats
+#                     -> keying, and only then the TX rig filter (in deliver_block).
+#                     Every corpus before RIG_GEN 9 ran this, and SIM_TX_CHAIN=legacy
+#                     still reproduces it byte for byte.
+# Unset (or empty), the chain is rig, EXCEPT for an FM-port run (SIM_FM_PORT) and a
+# compliance run (SIM_COMPLIANCE), which keep legacy: rig is the SSB power-amplifier
+# chain and is refused with either. That rule lives in skywave.txchain, which the
+# runner, ChannelConfig and hfchan read too. Until RIG_GEN 9 unset meant legacy.
 # What legacy gets wrong (found 2026-12-14): its PA sees peaks the filter would have
 # removed, the filter then removes the PA's distortion and regrows the peaks past the
 # PA ceiling, so the TX stats (the equal-PEP calibration point) report a peak the rig
@@ -243,10 +249,22 @@ PA_VSAT = float(os.environ.get("SIM_PA_VSAT", "32767").strip() or "32767")
 #     TXGAIN calibrated under legacy is not a calibration for rig, and vice versa.
 #   * there is no int16 clip on the TX side: the audio of the wanted sideband may
 #     exceed VSAT (the RF envelope cannot), and is carried in float like a fade-up.
-# Refused with the FM port (it owns the TX filter slot and has its own limiter) and
-# with SIM_COMPLIANCE (the reference channel has no radio filters).
-TX_CHAINS = ("legacy", "rig")
-TX_CHAIN = (os.environ.get("SIM_TX_CHAIN", "legacy").strip().lower() or "legacy")
+# Refused with the FM port (its audio path takes the TX filter slot; the live FM
+# path has no deviation limiter of its own, see fm_rig.FmDeviationLimit) and with
+# SIM_COMPLIANCE (the reference channel has no radio filters). Neither is ever
+# reached by the default: both resolve to legacy when no chain is named.
+from skywave import txchain as _txchain
+TX_CHAINS = _txchain.TX_CHAINS
+TX_CHAIN = _txchain.resolve_tx_chain(os.environ)      # after the profiles' setdefaults above
+# For messages: a run that named no chain did not choose the one refusing or
+# warning, so it is told which chain that is and how to run the other.
+_CHAIN_NAMED = bool(os.environ.get("SIM_TX_CHAIN", "").strip())
+_RIG_BY_DEFAULT = ("" if _CHAIN_NAMED else
+                   " (no SIM_TX_CHAIN was named, and rig is the default chain since "
+                   "RIG_GEN 9: SIM_TX_CHAIN=legacy runs the older order)")
+_LEGACY_BY_RULE = ("" if _CHAIN_NAMED else
+                   " (no SIM_TX_CHAIN was named, and an FM-port or SIM_COMPLIANCE "
+                   "run keeps the legacy chain)")
 if TX_CHAIN not in TX_CHAINS:
     raise SystemExit(f"channel_sim: unknown SIM_TX_CHAIN='{TX_CHAIN}' "
                      f"(use {'|'.join(TX_CHAINS)})")
@@ -1187,8 +1205,9 @@ class Link:
         thread-race interleaving. Single-transport callers see the exact
         statement order the old monolithic process() had.
 
-        This is the LEGACY order (SIM_TX_CHAIN unset): the TX rig filter runs
-        later, in deliver_block. SIM_TX_CHAIN=rig takes `_tx_shape_rig`."""
+        This is the LEGACY order (SIM_TX_CHAIN=legacy, and every FM-port and
+        compliance run): the TX rig filter runs later, in deliver_block. The rig
+        chain, the default for a sideband run, takes `_tx_shape_rig`."""
         if self.pa is not None:
             return self._tx_shape_rig()
         w = self.work
@@ -2089,7 +2108,7 @@ def build_channel_effects():
         return 2
     if PA_SIDEBAND and TX_CHAIN != "rig":
         print("channel_sim: SIM_PA_SIDEBAND only applies to the envelope PA — "
-              "set SIM_TX_CHAIN=rig, or unset SIM_PA_SIDEBAND",
+              "set SIM_TX_CHAIN=rig, or unset SIM_PA_SIDEBAND" + _LEGACY_BY_RULE,
               file=sys.stderr, flush=True)
         return 2
     if TX_CHAIN == "rig" and COMPLIANCE:
@@ -2101,8 +2120,8 @@ def build_channel_effects():
     if (ALC_LOOP != "off" or _ALC_LOOP_SET) and TX_CHAIN != "rig":
         print("channel_sim: SIM_ALC_LOOP is the ALC loop of the rig transmit chain, "
               "inside its envelope PA stage — set SIM_TX_CHAIN=rig, or unset "
-              "SIM_ALC_LOOP" + (f" and {', '.join(_ALC_LOOP_SET)}" if _ALC_LOOP_SET else ""),
-              file=sys.stderr, flush=True)
+              "SIM_ALC_LOOP" + (f" and {', '.join(_ALC_LOOP_SET)}" if _ALC_LOOP_SET else "")
+              + _LEGACY_BY_RULE, file=sys.stderr, flush=True)
         return 2
     if ALC_LOOP == "off" and _ALC_LOOP_SET:
         print(f"channel_sim: {', '.join(_ALC_LOOP_SET)} only apply with SIM_ALC_LOOP "
@@ -2131,13 +2150,14 @@ def build_channel_effects():
         # transmitted envelope past that reference with nothing to announce it.
         print(f"channel_sim: SIM_TX_CHAIN=rig needs 0 < SIM_PA_VSAT <= 32767 "
               f"(got {PA_VSAT:g}): the PA ceiling is the RF envelope limit, and "
-              "full scale is the PEP reference — for headroom, lower the drive",
-              file=sys.stderr, flush=True)
+              "full scale is the PEP reference — for headroom, lower the drive"
+              + _RIG_BY_DEFAULT, file=sys.stderr, flush=True)
         return 2
     if TX_CHAIN == "rig" and FM_PORT != "off":
         print("channel_sim: SIM_TX_CHAIN=rig is the SSB transmitter chain; "
-              "SIM_FM_PORT owns the TX filter slot and has its own limiter — "
-              "unset one of them", file=sys.stderr, flush=True)
+              "SIM_FM_PORT puts the FM port's audio path in the TX filter slot — "
+              "unset one of them (an FM-port run with no chain named keeps the "
+              "legacy chain)", file=sys.stderr, flush=True)
         return 2
     if COMPLIANCE:
         # App E reference-channel mode: explicit contradictions are config
@@ -2359,7 +2379,8 @@ def build_channel_effects():
         rig_desc = f"rig_bpf={label}({lo:.0f}-{hi:.0f}Hz,ord{RIG_ORDER})"
 
     if TX_CHAIN == "rig":
-        # Chain provenance in the banner (unset = the legacy banner, unchanged).
+        # Chain provenance in the banner (the legacy chain's banner carries no tag,
+        # as before RIG_GEN 9, so FM and compliance banners are unchanged).
         _pa = make_envelope_pa(rig_band)          # for its description; Links build their own
         _order = ">".join((["bpf"] if rig_band is not None else [])
                           + (["alc"] if ALC_DB else [])
@@ -2378,13 +2399,13 @@ def build_channel_effects():
                   + ("no TX rig filter" if rig_band is None
                      else f"a TX rig filter reaching down to {rig_band[0]:g} Hz")
                   + ": the envelope PA is accurate from 150 Hz up, and content "
-                  "below that (or DC) is distorted as if clipped per sample",
-                  file=sys.stderr, flush=True)
+                  "below that (or DC) is distorted as if clipped per sample"
+                  + _RIG_BY_DEFAULT, file=sys.stderr, flush=True)
         elif FS / 2.0 - rig_band[1] < 150.0:
             print("channel_sim: WARNING SIM_TX_CHAIN=rig with a TX rig filter "
                   f"reaching up to {rig_band[1]:g} Hz at SIM_FS={FS}: the envelope "
                   f"PA is accurate up to {FS / 2.0 - 150.0:g} Hz, and content above "
-                  "that is distorted as if clipped per sample",
+                  "that is distorted as if clipped per sample" + _RIG_BY_DEFAULT,
                   file=sys.stderr, flush=True)
 
     # Per-direction effects bundles (independent state). Differential
@@ -2563,7 +2584,7 @@ def build_channel_effects():
                   f"(= {HANG_BLOCKS} block(s), {HANG_BLOCKS * BLOCK_MS:.1f} ms) is "
                   f"under the {_need:.1f} ms a SIM_TX_CHAIN=rig burst takes to "
                   f"clear the gate after unkey ({_parts}): the end of each burst "
-                  "may be cut", file=sys.stderr, flush=True)
+                  "may be cut" + _RIG_BY_DEFAULT, file=sys.stderr, flush=True)
 
     return _types.SimpleNamespace(
         fade_ab=fade_ab,

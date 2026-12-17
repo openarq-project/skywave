@@ -295,6 +295,28 @@ def test_hfchan_default_is_the_rig_chain(tmp_path):
     assert np.fromfile(tmp_path / "unset.raw", dtype="<i2").size > 0
 
 
+def test_hfchan_chainless_profile_runs_rig_and_a_profiles_chain_wins(tmp_path):
+    """A profile that names no chain gets the default, as it does in the simulator
+    (SIM_PROFILE). A profile's own `[tx] chain` still beats the default."""
+    from test_hfchan import _run as hf, _sha, _two_tone
+    inp = tmp_path / "in.raw"
+    _two_tone(inp, 20000.0)
+    none = tmp_path / "none.toml"
+    none.write_text('[noise]\nsigma = 300\n')
+    leg = tmp_path / "leg.toml"
+    leg.write_text('[noise]\nsigma = 300\n[tx]\nchain = "legacy"\n')
+    sha = {}
+    for name, args in (("none", ("--profile", none)),
+                       ("none_rig", ("--profile", none, "--tx-chain", "rig")),
+                       ("none_legacy", ("--profile", none, "--tx-chain", "legacy")),
+                       ("leg", ("--profile", leg))):
+        outp = tmp_path / f"{name}.raw"
+        hf(inp, outp, "--seed", "3", "--quiet", *args)
+        sha[name] = _sha(outp)
+    assert sha["none"] == sha["none_rig"] != sha["none_legacy"]
+    assert sha["leg"] == sha["none_legacy"]
+
+
 # ------------------------------------------------------------------ generation
 def test_rig_gen_is_9():
     from skywave.rig_version import RIG_GEN

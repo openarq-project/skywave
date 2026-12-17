@@ -20,5 +20,21 @@ this boundary; filter corpora on rig_gen (the fade_filter banner tag names
 the convention per cell). Also in gen 8: SIM_FADE_DUR_S default 1200->3600 s
 (only previously-WRAPPED tails change), SIM_COMPLIANCE reference-channel
 switch, snr2k7 column, Otnes/flat presets.
+
+Gen 9 (2026-12-17): the default transmit chain is `rig` (TX rig filter -> ALC ->
+PA on the RF envelope, the order of a real SSB transmitter). Until gen 8 an unset
+SIM_TX_CHAIN meant `legacy` (PA on audio samples, then the filter). FM-port runs
+(SIM_FM_PORT) and compliance runs (SIM_COMPLIANCE) keep `legacy` and are the same
+instrument as in gen 8. No signal path is new: an unset sideband run gives the
+bytes SIM_TX_CHAIN=rig gave in gen 8, and SIM_TX_CHAIN=legacy gives the bytes an
+unset run gave (pinned in tests/test_default_chain.py). What changes for a
+sideband corpus that names no chain: the PA acts on the RF envelope after the TX
+filter, the signal arrives 10.6 ms later, the peak statistics are the RF envelope
+peak, and the drive comes from its own calibration file
+(results/<modem>_txgain.rig.txt; a missing one stops the run). Sideband rows are
+NOT comparable across this boundary unless both name the chain: filter on the
+`tx_chain` column, which every row since the knob existed carries, not on rig_gen
+alone. A spec written before gen 9 whose arm relied on "unset = legacy" runs rig
+on a gen-9 tree: name the chain in such a spec.
 """
-RIG_GEN = 8
+RIG_GEN = 9

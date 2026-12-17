@@ -127,7 +127,8 @@ def test_ber_vs_ebn0_anchor():
     z = 2.33
     A = z * sigma / math.sqrt(T / 2.0)          # ~672.6 LSB, far below clip
     nsym = 60000
-    cs = load_sim(SIGMA=sigma)
+    # legacy chain named: symbol-aligned matched filter assumes no TX-chain delay
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIGMA=sigma)
     rng = np.random.default_rng(6)
     bits = rng.integers(0, 2, nsym)
     n = np.arange(nsym * T)

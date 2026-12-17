@@ -48,7 +48,8 @@ def test_no_bridge_noise_level(tmp_path, nodb):
     10log10(2*Psig/(No*3000)). No fade/clip/ssbfilt so out = in + noise exactly."""
     inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
     p_in = _tone(inp)
-    stats = _run(inp, outp, "--No", nodb, "--ssbfilt", 0, "--seed", 7)
+    # legacy: the difference out - in is only the noise when there is no TX filter delay
+    stats = _run(inp, outp, "--tx-chain", "legacy", "--No", nodb, "--ssbfilt", 0, "--seed", 7)
 
     x = np.fromfile(inp, dtype="<i2").astype(np.float64)
     y = np.fromfile(outp, dtype="<i2").astype(np.float64)
@@ -88,7 +89,8 @@ def test_clean_baseline_is_near_passthrough(tmp_path):
     """No=-100, no impairments, ssbfilt off -> output tracks input within LSBs."""
     inp, outp = tmp_path / "in.raw", tmp_path / "out.raw"
     _tone(inp)
-    _run(inp, outp, "--No", -100, "--ssbfilt", 0, "--quiet")
+    # legacy: sample-exact passthrough; the rig chain delays and TX-filters the output
+    _run(inp, outp, "--tx-chain", "legacy", "--No", -100, "--ssbfilt", 0, "--quiet")
     x = np.fromfile(inp, dtype="<i2").astype(np.float64)
     y = np.fromfile(outp, dtype="<i2").astype(np.float64)
     assert np.abs(y - x).max() < 16.0
@@ -141,7 +143,8 @@ def test_noise_env_scales_floor(tmp_path):
         # --No far below the rail so even city (+~24 dB) stays unclipped and the
         # measured (out-in) noise std reflects the injected level, not the int16 rail.
         outp = tmp_path / f"o_{env}_{band}.raw"
-        args = ["--No", -55, "--ssbfilt", 0, "--seed", 7]
+        # legacy: out - in is the injected noise only when the chain adds no delay
+        args = ["--tx-chain", "legacy", "--No", -55, "--ssbfilt", 0, "--seed", 7]
         if env != "anchor":
             args += ["--noise-env", env, "--band-mhz", band]
         _run(inp, outp, *args)
@@ -211,11 +214,11 @@ HFCHAN_LEGACY_PINS = {
 
 @pytest.mark.parametrize("args", sorted(HFCHAN_LEGACY_PINS), ids=lambda a: a[2])
 def test_legacy_output_is_pinned(tmp_path, args):
-    """Default unchanged: the same bytes with the flag absent and with
-    --tx-chain legacy."""
+    """The legacy chain, NAMED, still gives the recorded bytes. The unset case is
+    the rig chain now (tests/test_default_chain.py::test_hfchan_default_is_the_rig_chain)."""
     inp = tmp_path / "in.raw"
     _two_tone(inp, 24000.0)
-    for extra in ((), ("--tx-chain", "legacy")):
+    for extra in (("--tx-chain", "legacy"),):
         outp = tmp_path / "out.raw"
         _run(inp, outp, *args, *extra, "--quiet")
         assert _sha(outp) == HFCHAN_LEGACY_PINS[args], f"legacy hfchan output moved {extra}"
@@ -235,7 +238,8 @@ def test_rig_pa_makes_imd3_and_no_inband_harmonics(tmp_path):
     rig, leg = tmp_path / "rig.raw", tmp_path / "leg.raw"
     _run(inp, rig, "--tx-chain", "rig", "--tx-ssbfilt", "off", "--pa-rapp", f"2,{vsat:g}",
          "--ssbfilt", 0, "--quiet")
-    _run(inp, leg, "--pa-rapp", f"2,{vsat:g}", "--ssbfilt", 0, "--quiet")
+    # legacy named: the sample-acting PA is the contrast
+    _run(inp, leg, "--tx-chain", "legacy", "--pa-rapp", f"2,{vsat:g}", "--ssbfilt", 0, "--quiet")
     r, l = _lines_db(rig, freqs), _lines_db(leg, freqs)
     assert r[2 * F1 - F2] - r[F1] > -30.0 and r[2 * F2 - F1] - r[F1] > -30.0
     for f in odd_sums:
@@ -294,15 +298,16 @@ def test_rig_alc_overshoots_the_burst_head(tmp_path):
 
 
 @pytest.mark.parametrize("args,needle", [
-    (("--tx-alc", "3"), "--tx-chain rig"),
-    (("--tx-sideband", "fold"), "--tx-chain rig"),
-    (("--tx-ssbfilt", "300,2700"), "--tx-chain rig"),
+    # rig-only flags are refused under the legacy chain (named: unset is rig now)
+    (("--tx-chain", "legacy", "--tx-alc", "3"), "--tx-chain rig"),
+    (("--tx-chain", "legacy", "--tx-sideband", "fold"), "--tx-chain rig"),
+    (("--tx-chain", "legacy", "--tx-ssbfilt", "300,2700"), "--tx-chain rig"),
     (("--tx-chain", "rig", "--pa-rapp", "2", "--clip", "9000"), "--pa-rapp"),
     (("--tx-chain", "rig", "--tx-ssbfilt", "2900,150"), "--tx-ssbfilt"),
     (("--tx-chain", "rig", "--clip", "40000"), "(0, 32767]"),
     (("--tx-chain", "rig", "--pa-rapp", "2,40000"), "(0, 32767]"),
     (("--tx-chain", "rig", "--pa-rapp", "2,0"), "(0, 32767]"),
-    (("--tx-alc-loop", "modern"), "--tx-chain rig"),
+    (("--tx-chain", "legacy", "--tx-alc-loop", "modern"), "--tx-chain rig"),
     (("--tx-chain", "rig", "--tx-alc-loop", "modern", "--tx-alc", "3"), "--tx-alc-loop"),
     (("--tx-chain", "rig", "--tx-alc-loop", "vintage"), "--tx-alc-loop"),
     (("--tx-chain", "rig", "--tx-alc-loop", "modern,-1"), "--tx-alc-loop"),
@@ -381,13 +386,14 @@ def test_profile_loop_follows_the_simulators_rules(tmp_path):
     prof.write_text('[tx]\nchain = "rig"\nalc_db = 0\nalc_loop = "modern"\n')
     assert "alc: loop:modern(" in _run(inp, out, "--profile", prof)
     # the loop on the legacy chain is refused, whoever asked for it
+    # (legacy named on the command line: a chainless profile resolves to rig now)
     prof.write_text('[tx]\nalc_loop = "modern"\n')
     with pytest.raises(SystemExit) as e:
-        _run(inp, out, "--profile", prof)
+        _run(inp, out, "--profile", prof, "--tx-chain", "legacy")
     # ... and the message names what asked: the profile, not a flag nobody typed
     assert "[tx] alc_loop" in str(e.value) and "--tx-chain rig" in str(e.value)
     with pytest.raises(SystemExit) as e:
-        _run(inp, out, "--tx-alc-loop", "modern")
+        _run(inp, out, "--tx-chain", "legacy", "--tx-alc-loop", "modern")
     assert "--tx-alc-loop" in str(e.value) and "--tx-chain rig" in str(e.value)
     # an explicit off switches a profile's loop off, and off leaves its knobs inert
     prof.write_text('[tx]\nchain = "rig"\nalc_loop = "modern"\nalc_loop_drive_db = 6\n')
@@ -406,7 +412,7 @@ def test_profile_loop_follows_the_simulators_rules(tmp_path):
         assert "alc: off" in _run(inp, out, "--profile", prof), off
     # an empty name is "not set" on either chain, as an empty SIM_ALC_LOOP is
     assert "alc: off" in _run(inp, out, "--tx-chain", "rig", "--tx-alc-loop", "")
-    assert "tx_chain" not in _run(inp, out, "--tx-alc-loop", "")
+    assert "tx_chain" not in _run(inp, out, "--tx-chain", "legacy", "--tx-alc-loop", "")
     # -0 is 0
     assert "drive=+0dB" in _run(inp, out, "--tx-chain", "rig", "--tx-alc-loop", "modern,-0.0")
 
@@ -587,11 +593,13 @@ def test_rig_typed_over_a_chainless_profile_takes_the_profiles_alc_and_filter(tm
     want = drive(tx_only_link(cs), cs, x)
     assert np.max(np.abs(got)) > 8000
     assert np.max(np.abs(got - want)) <= 1.0, "the two front-ends disagree"
-    # the same profile without the flag is the legacy run it always was
-    legacy = _run(inp, outp, "--profile", prof, "--sigma", "0", "--ssbfilt", "0")
+    # the same profile with the legacy chain NAMED is the legacy run it always was
+    # (with no flag the chainless profile now runs rig too)
+    legacy = _run(inp, outp, "--profile", prof, "--tx-chain", "legacy", "--sigma", "0",
+                  "--ssbfilt", "0")
     assert "tx_chain" not in legacy
     plain = tmp_path / "plain.raw"
-    _run(inp, plain, "--sigma", "0", "--ssbfilt", "0")
+    _run(inp, plain, "--tx-chain", "legacy", "--sigma", "0", "--ssbfilt", "0")
     assert outp.read_bytes() == plain.read_bytes()
 
 
@@ -619,8 +627,9 @@ def test_rig_shift_adds_no_delay_and_the_pa_follows_the_tx_filter(tmp_path):
     assert abs(shifted - base) < 0.1, "the shift must not add a delay under rig"
     spec = np.abs(np.fft.rfft(y[-fs:]))
     assert int(np.argmax(spec)) == 1010
-    legacy0, _y, _ = onset_ms()
-    legacy1, _y, _ = onset_ms("--freq", "10")
+    # legacy named: its Hilbert delay is the subject
+    legacy0, _y, _ = onset_ms("--tx-chain", "legacy")
+    legacy1, _y, _ = onset_ms("--tx-chain", "legacy", "--freq", "10")
     assert 2.0 < legacy1 - legacy0 < 3.2, "the legacy shift carries its 2.65 ms Hilbert delay"
     _d, _y, stats = onset_ms("--tx-chain", "rig", "--tx-ssbfilt", "300,2700")
     assert "delay=5.3ms" in stats

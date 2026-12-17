@@ -4,7 +4,9 @@ The legacy chain is gain -> ALC -> PA (on audio samples) -> rail -> stats ->
 keying, with the TX rig filter applied afterwards in deliver_block. Every
 baseline in every corpus ran through it, so the first job of this file is to
 pin it: a fixed input through a Link built by build_channel_effects() must
-reproduce a recorded digest, with the knob unset AND with it set to `legacy`.
+reproduce a recorded digest, with the chain NAMED (SIM_TX_CHAIN=legacy). Since
+RIG_GEN 9 an unset knob is the rig chain, not this one; the default itself is
+pinned by tests/test_default_chain.py.
 
 These pins use the SHIPPED defaults (rig filter `data` ON, 3 ms link delay,
 -12 dB RX pad), so they do not go through conftest.load_sim, which pins those
@@ -129,18 +131,13 @@ def _digest(env, driver):
 
 @pytest.mark.parametrize("name", sorted(LEGACY_PINS))
 def test_legacy_chain_digest_is_pinned(name):
-    env, driver, want = LEGACY_PINS[name]
-    got, ab = _digest(env, driver)
-    assert ab.rig_tx is not None, "the pin must run with the TX rig filter ON"
-    assert got == want, f"legacy TX chain output moved ({name})"
-
-
-@pytest.mark.parametrize("name", sorted(LEGACY_PINS))
-def test_explicit_legacy_is_the_unset_chain(name):
+    """The legacy chain, NAMED, reproduces the recorded digest (it was the unset
+    chain before RIG_GEN 9; the unset chain is rig now)."""
     env, driver, want = LEGACY_PINS[name]
     got, ab = _digest(dict(env, SIM_TX_CHAIN="legacy"), driver)
+    assert ab.rig_tx is not None, "the pin must run with the TX rig filter ON"
     assert ab.pa is None
-    assert got == want
+    assert got == want, f"legacy TX chain output moved ({name})"
 
 
 # ============================================================ SIM_TX_CHAIN=rig
@@ -291,7 +288,7 @@ def test_rig_stats_report_the_rf_envelope_and_name_the_chain(tmp_path):
 
 def test_legacy_stats_carry_no_rig_keys(tmp_path):
     stats = str(tmp_path / "np")
-    cs = load_shipped()
+    cs = load_shipped(SIM_TX_CHAIN="legacy")      # rig stats carry the chain; legacy none
     link = tx_only_link(cs, stats_path=stats)
     drive(link, cs, np.full(cs.BLOCK * 4, 5000.0))
     link.write_stats()
@@ -336,10 +333,11 @@ def test_unknown_pa_sideband_refuses_to_load():
     ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "0"}, "SIM_PA_VSAT"),
     ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "-5"}, "SIM_PA_VSAT"),
     ({"SIM_TX_CHAIN": "rig", "SIM_PA_VSAT": "40000"}, "SIM_PA_VSAT"),
-    ({"SIM_PA_SIDEBAND": "fold"}, "SIM_TX_CHAIN=rig"),
+    # legacy named: unset is the rig chain now, which takes the sideband setting
+    ({"SIM_TX_CHAIN": "legacy", "SIM_PA_SIDEBAND": "fold"}, "SIM_TX_CHAIN=rig"),
     ({"SIM_TX_CHAIN": "legacy", "SIM_PA_SIDEBAND": "ssb"}, "SIM_TX_CHAIN=rig"),
 ], ids=["fm-micspk", "fm-data9600", "compliance", "vsat-zero", "vsat-negative",
-        "vsat-over-full-scale", "sideband-unset", "sideband-legacy"])
+        "vsat-over-full-scale", "sideband-fold-legacy", "sideband-legacy"])
 def test_rig_config_conflicts_refuse_to_start(env, needle, capsys):
     cs = load_shipped(**env)
     assert cs.build_channel_effects() == 2
@@ -356,8 +354,12 @@ def test_rig_banner_names_the_chain_and_legacy_banner_is_unchanged(capsys):
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_RIG_BPF="off")
     assert cs.build_channel_effects().rig_desc == (
         "rig_bpf=off tx_chain=rig(pa) pa=env-hard@32767,ssb,delay=10.6ms")
-    cs = load_shipped()
+    # the legacy banner carries no chain tag, however the chain was chosen
+    cs = load_shipped(SIM_TX_CHAIN="legacy")
     assert cs.build_channel_effects().rig_desc == "rig_bpf=data(150-2900Hz,ord6)"
+    # unset is the rig chain now, and its banner says so
+    cs = load_shipped()
+    assert "tx_chain=rig(" in cs.build_channel_effects().rig_desc
 
 
 # ------------------------------------------------------------------ keying
@@ -555,7 +557,7 @@ def test_channel_api_builds_the_rig_chain():
     ch = Channel(ChannelConfig(tx_chain="rig", pa_p=2.0))
     assert ch._link.pa is not None and ch._link.pa.p == 2.0
     ch.process(np.zeros(ch.nsamp, dtype="<i2"))
-    assert Channel(ChannelConfig())._link.pa is None
+    assert Channel(ChannelConfig(tx_chain="legacy"))._link.pa is None   # legacy named
 
 
 def test_rig_calibration_reads_the_drive_at_the_pa_input(tmp_path):
@@ -605,7 +607,7 @@ def test_rig_warns_when_nothing_keeps_low_frequencies_from_the_pa(capsys):
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_RIG_LO="300", SIM_RIG_HI="3800")
     cs.build_channel_effects()
     assert "WARNING SIM_TX_CHAIN" not in capsys.readouterr().err
-    cs = load_shipped(SIM_RIG_BPF="off")                 # legacy: no such warning
+    cs = load_shipped(SIM_TX_CHAIN="legacy", SIM_RIG_BPF="off")   # legacy: no such warning
     cs.build_channel_effects()
     assert "150 Hz" not in capsys.readouterr().err
 

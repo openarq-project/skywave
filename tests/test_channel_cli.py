@@ -21,6 +21,9 @@ from skywave import channel_cli, channel_profile, transport_profile
 from skywave.sim_knobs import GROUPS, KNOBS
 
 SIM_SRC = os.path.join(REPO_ROOT, "src", "skywave", "channel_sim.py")
+# channel_sim reads SIM_TX_CHAIN (and the FM-port / compliance settings the rule
+# looks at) through this module since RIG_GEN 9, so it is part of what is read.
+TXCHAIN_SRC = os.path.join(REPO_ROOT, "src", "skywave", "txchain.py")
 # Read only to hard-error on (the retired QRM knobs), so they are not settings.
 RETIRED = {"SIM_QRM_CW_LAMBDA", "SIM_QRM_CW_SNR_DB", "SIM_QRM_SWEEP_SNR_DB"}
 
@@ -29,6 +32,7 @@ def test_knob_table_is_what_channel_sim_reads():
     src = open(SIM_SRC).read()
     read = set(re.findall(r'environ(?:\.get)?\(?\[?"([A-Z0-9_]+)"', src))
     read |= set(re.findall(r'setdefault\("([A-Z0-9_]+)"', src))
+    read |= set(re.findall(r'env\.get\("([A-Z0-9_]+)"', open(TXCHAIN_SRC).read()))
     read |= {"SIM_PROFILE", "SIM_TRANSPORT_PROFILE"}    # read by the profile loaders
     table = [k[0] for k in KNOBS]
     assert len(table) == len(set(table)), "a setting is listed twice"

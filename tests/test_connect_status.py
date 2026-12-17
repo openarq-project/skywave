@@ -31,6 +31,10 @@ class _FakePopen:
 
 def _run(tmp_path, monkeypatch, lines, modem="loopback"):
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
+    # the default chain is rig now: it needs the modem's rig gain file under BENCH_ROOT
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir(exist_ok=True)
+    (tmp_path / "results" / f"{modem}_txgain.rig.txt").write_text("1.0\n")
 
     def fake_pkill_run(argv, cwd=None, env=None, stdout=None, stderr=None, **kw):
         return type("P", (), {"returncode": 1})()

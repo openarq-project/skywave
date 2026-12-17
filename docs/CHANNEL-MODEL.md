@@ -38,14 +38,14 @@ sound card.
 ## 2. Signal chain
 
 The transmit side runs in one of two orders, selected by `SIM_TX_CHAIN`
-(Section 6.4). `legacy` is the default and the order every corpus to date ran
-under. `rig` is the order of a real SSB transmitter.
+(Section 6.4). `rig` is the default and the order of a real SSB transmitter.
+`legacy` is the order every corpus recorded before RIG_GEN 9 ran under.
 
 ```
 modem TX (int16, 48 kHz)
   -> TX gain
 
-  SIM_TX_CHAIN=legacy (default)        SIM_TX_CHAIN=rig
+  SIM_TX_CHAIN=legacy                  SIM_TX_CHAIN=rig (default)
   -> ALC model (optional)              -> TX passband filter (default on)
   -> PA on audio samples: hard clip    -> ALC model (optional): the onset
      at the int16 rail, or Rapp           overshoot, or the levelling loop
@@ -275,7 +275,8 @@ output, after the filter, which is the PEP that leaves the transmitter. The
 two give different numbers for the same modem, so a drive calibrated under
 one chain is not a calibration for the other; the calibration keeps a
 separate file per chain, and under `rig` only `skywave-sweep
---calibrate-pep-stressed` writes one (see the equal-PEP doc).
+--calibrate-pep-stressed` writes one (see the equal-PEP doc). Under `rig` a
+missing gain file stops the run.
 Under `rig` the statistics also record the envelope peak at the PA input,
 which is what the calibration scales: the output peak is capped at VSAT and
 cannot say how far over a modem is.
@@ -643,11 +644,21 @@ same clip-versus-backoff tradeoff.
 A real SSB transmitter filters the audio first (the sideband filter in the
 exciter), the ALC acts on the filtered signal, and the PA amplifies last.
 `SIM_TX_CHAIN=rig` runs the stages in that order (the ALC there is either
-the onset overshoot or the levelling loop of Section 6.2). The default,
-`SIM_TX_CHAIN=legacy`, runs the ALC and the PA first and the TX passband
-filter afterwards. Legacy stays the default because the filter is on by
-default, so changing the order would move every existing baseline; unset,
-the simulator's output is byte-identical to earlier versions.
+the onset overshoot or the levelling loop of Section 6.2). It is the default
+since RIG_GEN 9 (2026-12-17). `SIM_TX_CHAIN=legacy` runs the ALC and the PA
+first and the TX passband filter afterwards; it reproduces the output of every
+earlier version byte for byte, and every corpus recorded before RIG_GEN 9
+without a named chain ran it.
+
+Change at RIG_GEN 9 (2026-12-17): a run that names no chain (`SIM_TX_CHAIN`
+unset or empty) now uses `rig`. Two kinds of run keep `legacy` automatically
+when no chain is named: an FM-port run (`SIM_FM_PORT=micspk` or `data9600`)
+and a compliance run (`SIM_COMPLIANCE`). Naming `rig` together with either is
+still refused. Sideband rows are not comparable across the boundary unless
+both name the chain; the `tx_chain` column says which chain a row ran. A
+campaign spec written before RIG_GEN 9 whose arm relied on an unset chain
+meaning `legacy` runs `rig` on a RIG_GEN 9 tree, so such a spec must name the
+chain.
 
 The legacy order is wrong in two ways that matter whenever a waveform is
 driven into the PA:
@@ -776,21 +787,23 @@ filter, is in error by -58 dB relative to the signal for the 300-2700 Hz
 filter (-50 dB in the lowest 100 Hz of the passband) and by -61 dB for the
 data filter (-50 dB in its lowest 50 Hz).
 
-`hfchan --tx-chain rig` carries the signal the same way but keeps codec2
-`ch`'s order, shift then fade, where the simulator fades then shifts. With
-only one of the two stages on, the front-ends agree sample for sample. With
-both, the second tap's phase differs by 2 pi times offset times path delay
-(0.13 rad at 10 Hz and 2 ms).
+`hfchan --tx-chain` defaults to `rig`, which carries the signal the same way
+but keeps codec2 `ch`'s order, shift then fade, where the simulator fades then
+shifts. With only one of the two stages on, the front-ends agree sample for
+sample. With both, the second tap's phase differs by 2 pi times offset times
+path delay (0.13 rad at 10 Hz and 2 ms). `--tx-chain legacy` gives the older
+behaviour (no TX filter, PA on samples); use it when comparing hfchan sample
+for sample against its input or against codec2 `ch`.
 
 The exception is `SIM_PA_SIDEBAND=fold`. A folded signal is not analytic, so
 there is nothing to hand on: the fade and the offset run their own
 transformers on it, with the legacy delay and band-edge figures.
 
-`rig` is refused together with the FM port (which owns the TX filter slot
-and has its own limiter) and with the App E compliance mode (which has no
-radio filters), and it requires 0 < `SIM_PA_VSAT` <= 32767: full scale is
-the PEP reference the receive pad and the interference budget are sized
-against. With the passband filter turned off it runs as ALC then PA, with
+`rig` is refused together with the FM port (whose audio path takes the TX
+filter slot) and with the App E compliance mode (which has no radio
+filters); with no chain named, both kinds of run use `legacy`. `rig` also
+requires 0 < `SIM_PA_VSAT` <= 32767: full scale is the PEP reference the
+receive pad and the interference budget are sized against. With the passband filter turned off it runs as ALC then PA, with
 the low-frequency warning described in Section 6.3.
 The run banner, the per-direction statistics file, and the `tx_chain`
 corpus column all record which chain ran.

@@ -28,6 +28,8 @@ superset of every knob the channel_profile module maps.
 import os
 from dataclasses import dataclass, field, fields
 
+from skywave import txchain
+
 
 @dataclass
 class ChannelConfig:
@@ -45,7 +47,7 @@ class ChannelConfig:
     # ---- TX nonlinearity ----
     pa_p: float = 0.0               # SIM_PA_P       Rapp soft-PA sharpness (0 = off)
     pa_vsat: float = 32767.0        # SIM_PA_VSAT
-    tx_chain: str = "legacy"        # SIM_TX_CHAIN   legacy | rig (filter -> ALC -> envelope PA)
+    tx_chain: str = "rig"           # SIM_TX_CHAIN   rig (filter -> ALC -> envelope PA) | legacy
     alc_db: float = 0.0             # SIM_ALC_OVERSHOOT_DB
     alc_preset: str = "off"         # SIM_ALC_PRESET
     alc_loop: str = "off"           # SIM_ALC_LOOP   off|ideal|modern|legacy (rig chain only)
@@ -178,7 +180,9 @@ class ChannelConfig:
             nch=i("SIM_NCH", 2), gain=gain, sigma=sigma, seed=seed,
             block=i("SIM_BLOCK", 1024),
             pa_p=f("SIM_PA_P", 0), pa_vsat=f("SIM_PA_VSAT", 32767),
-            tx_chain=lo("SIM_TX_CHAIN", "legacy", "legacy"),
+            # the one rule (skywave.txchain): the named chain, else rig, else legacy
+            # for an FM-port or a compliance environment (neither is a field here)
+            tx_chain=txchain.resolve_tx_chain(e),
             alc_db=f("SIM_ALC_OVERSHOOT_DB", 0), alc_preset=lo("SIM_ALC_PRESET", "off", "off"),
             alc_loop=lo("SIM_ALC_LOOP", "off", "off"),
             alc_loop_drive_db=loopnum("SIM_ALC_LOOP_DRIVE_DB", 3),

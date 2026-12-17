@@ -8,7 +8,8 @@ from conftest import feed, interleave, load_sim, make_link, tone_block
 
 
 def test_fm_off_by_default():
-    cs = load_sim()
+    # passthrough is a legacy-chain property: name the legacy chain (rig delays the signal)
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     assert cs.FM_PORT == "off"
     # no FM knob => Link runs the legacy path bit-exactly (passthrough here)
     link = make_link(cs)

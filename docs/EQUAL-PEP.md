@@ -9,10 +9,12 @@ fairness axis.
 
 skywave equalizes drive with a per-modem `TXGAIN`: a scalar the channel applies to
 that modem's transmit audio before the PEP clip. Calibration writes one number per
-modem to `results/<modem>_txgain.txt`, and `sweep_runner` applies it automatically
-to every cell, so all modems in a campaign transmit at the same PEP. Without a cal
-file a modem runs at `TXGAIN=1.0` (uncalibrated) -- fine for a single-modem smoke,
-but **not** a fair cross-modem comparison.
+modem to a gain file under `results/` (named per transmit chain, see "One
+calibration per transmit chain" below), and `sweep_runner` applies it
+automatically to every cell, so all modems in a campaign transmit at the same
+PEP. Under the legacy chain a modem without a cal file runs at `TXGAIN=1.0`
+(uncalibrated) -- fine for a single-modem smoke, but **not** a fair cross-modem
+comparison. Under the default `rig` chain a missing gain file stops the run.
 
 ## Measuring it: `--calibrate-pep`
 
@@ -55,25 +57,31 @@ calibration run directly through `skywave-sweep` had no check until 2026-12-16.)
 ## One calibration per transmit chain
 
 The simulator has two transmit-chain orders (`SIM_TX_CHAIN`, channel-model doc
-Section 6.4), and they measure the peak at different points. Under the default
+Section 6.4), and they measure the peak at different points. Under the
 `legacy` chain the calibration scales a sample peak taken before the TX passband
 filter. Under `rig` it scales the peak of the RF envelope at the PA input, after
 the filter. The same modem therefore calibrates to a different `TXGAIN` under
 each, and the two are kept in separate files:
 
-    results/<modem>_txgain.txt        legacy (the default)
-    results/<modem>_txgain.rig.txt    SIM_TX_CHAIN=rig
+    results/<modem>_txgain.txt        SIM_TX_CHAIN=legacy
+    results/<modem>_txgain.rig.txt    rig (the default)
     results/<modem>_txgain.rig.json   the record of the rig calibration
 
-The calibration writes the file for the chain it ran under. Under `rig` only the
-stressed ladder writes one (see "Calibrating under `rig`" below):
+Since RIG_GEN 9 (2026-12-17) a run that names no chain uses `rig`, except an
+FM-port run or a compliance run, which keep `legacy` (channel-model doc,
+Section 6.4). The calibration writes the file for the chain it ran under. Under
+`rig` only the stressed ladder writes one (see "Calibrating under `rig`"
+below), and no chain needs naming:
 
-    SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep-stressed <modem>
+    skywave-sweep --calibrate-pep-stressed <modem>
+
+The legacy file is written by the same command run with `SIM_TX_CHAIN=legacy`.
 
 `sweep_runner` reads the file for the chain each cell runs, including a cell that
 selects the chain through its spec `env` or a profile. A spec that uses `rig`
 anywhere with no `rig` calibration stops at load, before any cell runs; the runner
-never substitutes the legacy gain. Each corpus row records its chain in the
+never substitutes the legacy gain, and under `rig` a missing gain file stops
+the run instead of falling back to 1.0. Each corpus row records its chain in the
 `tx_chain` column.
 
 The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
@@ -210,7 +218,7 @@ That is the station that drives its rig with no ALC action. The `rig` chain can 
 model the station that drives into the ALC, with a levelling loop that holds every
 transmission's envelope peak at the set power (channel-model doc, Section 6.2):
 
-    {"sigma": 2000, "env": {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "modern"}}
+    {"sigma": 2000, "env": {"SIM_ALC_LOOP": "modern"}}
 
 - **The calibration does not change, and one gain file serves both.** The
   calibration always runs with the loop off (it turns `SIM_ALC_LOOP` off for its

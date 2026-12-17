@@ -75,7 +75,8 @@ def test_per_direction_noise_level():
 
 def test_per_station_drive():
     """Each Link's tx_shape scales by its OWN gain (per-station audio drive)."""
-    cs = load_sim()                                   # PA off, HD off by default
+    # legacy chain named: rig has no sample-gain tx_shape level (envelope PA)
+    cs = load_sim(SIM_TX_CHAIN="legacy")              # PA off, HD off by default
     hot = _link(cs, gain=2.0)
     hot.xin[:] = 5000
     w_hot = hot.tx_shape()

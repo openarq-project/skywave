@@ -65,7 +65,8 @@ def _block_rms(o):
 
 def test_atten_schedule_steps_at_the_boundary_and_holds(capsys):
     import math
-    cs = load_sim(SIGMA="0", SIM_ATTEN_SCHEDULE="0:{:.6f},6:0".format(3 * 1024 / 48000))
+    # legacy chain named: block-exact step boundary; rig adds a 10.6 ms signal delay
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIGMA="0", SIM_ATTEN_SCHEDULE="0:{:.6f},6:0".format(3 * 1024 / 48000))
     assert cs.ATTEN_SCHEDULE == [(0.0, 3 * 1024 / 48000), (6.0, 0.0)]
     link = make_link(cs)
     outs = []

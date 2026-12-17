@@ -129,6 +129,11 @@ that a dedicated audio-delay device in the 256-512 ms range is common on
 repeaters, did not hold up under review; the attack-time budget should
 be sized from TIA-603 timing rather than that figure.
 
+Transmit chain: an FM-port run (`SIM_FM_PORT=micspk` or `data9600`) keeps the
+`legacy` transmit order automatically when `SIM_TX_CHAIN` names no chain. The
+`rig` chain is an SSB power-amplifier model and does not apply to FM; naming
+`rig` together with an FM port is refused (channel-model doc, Section 6.4).
+
 ## 5. VHF/UHF propagation effects
 
 On VHF/UHF land paths, multipath delay spread is microsecond-scale (a

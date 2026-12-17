@@ -16,8 +16,10 @@ in-process Python object. It models:
 - Watterson/CCIR ionospheric fading, as named presets or a custom delay/Doppler pair, with
   optional scheduled fade over the course of a run
 - ITU-R P.372 background noise environments and impulsive noise
-- a transmit chain: ALC overshoot, Rapp soft-PA compression, drive level; optionally in
-  the order of a real SSB rig (TX filter, ALC, then a PA on the RF envelope)
+- a transmit chain: ALC overshoot, Rapp soft-PA compression, drive level, in the
+  order of a real SSB rig by default (TX filter, ALC, then a PA on the RF envelope);
+  `SIM_TX_CHAIN=legacy` selects the older order used by corpora recorded before
+  RIG_GEN 9
 - a receive chain: SSB rig passband, AGC, level pad
 - co-channel interference (QRM), carrier frequency offset, sample-clock skew, and
   transmit/receive turnaround timing
@@ -152,9 +154,11 @@ variable by one rule, so the docs' `SIM_WATTERSON=poor` is `--watterson poor`
 which beats a profile. `--profile` takes a file or a shipped name (`clean`,
 `poor`, `poor-weak-ack`).
 
-Compare a modem across a set of cells:
+Compare a modem across a set of cells. The default transmit chain needs the
+modem's drive calibrated first, and a run stops without it:
 
 ```
+skywave-sweep --calibrate-pep-stressed mymodem
 skywave-sweep mymodem cells.json out.csv
 ```
 

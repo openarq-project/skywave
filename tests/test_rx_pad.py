@@ -23,7 +23,8 @@ class GainStub:
 
 
 def test_pad_scales_delivered_signal():
-    cs = load_sim(SIM_RX_PAD_DB=-12)      # 10^(-12/20) = 0.25119
+    # legacy chain named: sample-exact levels/clip need the legacy chain (rig delays and drops the TX clip)
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_RX_PAD_DB=-12)      # 10^(-12/20) = 0.25119
     link = make_link(cs)
     x = np.full(cs.NSAMP, 10000, dtype="<i2")
     y = feed(link, x)
@@ -59,7 +60,8 @@ def test_channel_is_linear_fade_up_not_clipped():
     """A fade-up above int16 full scale is carried (not clipped) and the pad
     brings it back under the rail: rail_frac == 0, and the delivered peak is
     the faded peak times the pad (NOT the clipped rail)."""
-    cs = load_sim(SIM_RX_PAD_DB=-12)
+    # legacy chain named: sample-exact levels/clip need the legacy chain (rig delays and drops the TX clip)
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_RX_PAD_DB=-12)
     link = make_link(cs, fade=GainStub(3.0))   # 10000*3 = 30000, *0.25119 = 7536
     x = np.full(cs.NSAMP, 10000, dtype="<i2")
     y = feed(link, x)
@@ -72,7 +74,8 @@ def test_channel_is_linear_fade_up_not_clipped():
 def test_pad_off_reproduces_gen4_clip():
     """With the pad OFF, a fade-up above the rail clips at the guard (the gen-4
     behavior) — confirms the pad, not a silent code path, is what prevents it."""
-    cs = load_sim(SIM_RX_PAD_DB=0)
+    # legacy chain named: sample-exact levels/clip need the legacy chain (rig delays and drops the TX clip)
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_RX_PAD_DB=0)
     link = make_link(cs, fade=GainStub(3.0))
     x = np.full(cs.NSAMP, 30000, dtype="<i2")   # *3 -> 90000, clips
     y = feed(link, x)

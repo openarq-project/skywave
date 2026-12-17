@@ -24,7 +24,8 @@ def hd_pair(cs):
 
 
 def test_ptt_edge_applies_next_block():
-    cs = load_sim(SIM_HALF_DUPLEX=1, SIM_PTT=1)
+    # legacy chain named: exact-block gate counts assume the legacy chain's no-delay signal
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_HALF_DUPLEX=1, SIM_PTT=1)
     ab, ba, keys, ptt = hd_pair(cs)
     silence = np.zeros(cs.NSAMP, dtype="<i2")
     tone = tone_block(cs)
@@ -47,7 +48,8 @@ def test_ptt_edge_applies_next_block():
 
 def test_receiver_deaf_only_while_emitting():
     """Zero crosstalk while keyed — and deafness ends with 'active', not hangtime."""
-    cs = load_sim(SIM_HALF_DUPLEX=1, SIM_PTT=1)
+    # legacy chain named: exact-block gate counts assume the legacy chain's no-delay signal
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_HALF_DUPLEX=1, SIM_PTT=1)
     ab, ba, keys, ptt = hd_pair(cs)
     silence = np.zeros(cs.NSAMP, dtype="<i2")
     tone = tone_block(cs)
@@ -65,7 +67,8 @@ def test_receiver_deaf_only_while_emitting():
 
 
 def test_vox_keying_and_hangtime_bridge():
-    cs = load_sim(SIM_HALF_DUPLEX=1, SIM_HANG_MS=80)
+    # legacy chain named: exact-block gate counts assume the legacy chain's no-delay signal
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_HALF_DUPLEX=1, SIM_HANG_MS=80)
     ab, ba, keys, ptt = hd_pair(cs)
     ab.ptt = None                            # VOX mode reads RMS, not PttState
     silence = np.zeros(cs.NSAMP, dtype="<i2")
@@ -84,7 +87,8 @@ def test_vox_keying_and_hangtime_bridge():
 def test_tr_key_settle_costs_exact_blocks():
     """SIM_TR_KEY_MS: the burst head is squelched for exactly ceil(ms/block) blocks."""
     blocks = 2
-    cs = load_sim(SIM_HALF_DUPLEX=1, SIM_PTT=1,
+    # legacy chain named: exact-block gate counts assume the legacy chain's no-delay signal
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_HALF_DUPLEX=1, SIM_PTT=1,
                   SIM_TR_KEY_MS=blocks * (1000.0 * 1024 / 48000))
     assert cs.TR_KEY_BLOCKS == blocks
     ab, ba, keys, ptt = hd_pair(cs)
@@ -100,7 +104,8 @@ def test_tr_key_settle_costs_exact_blocks():
 def test_tr_unkey_recovery_costs_exact_blocks():
     """SIM_TR_UNKEY_MS: the station is deaf for exactly N blocks after ITS key-up ends."""
     blocks = 2
-    cs = load_sim(SIM_HALF_DUPLEX=1, SIM_PTT=1,
+    # legacy chain named: exact-block gate counts assume the legacy chain's no-delay signal
+    cs = load_sim(SIM_TX_CHAIN="legacy", SIM_HALF_DUPLEX=1, SIM_PTT=1,
                   SIM_TR_UNKEY_MS=blocks * (1000.0 * 1024 / 48000))
     assert cs.TR_UNKEY_BLOCKS == blocks
     ab, ba, keys, ptt = hd_pair(cs)

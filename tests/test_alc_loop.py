@@ -438,7 +438,7 @@ def test_legacy_preset_overshoots_into_the_pa_at_each_first_transmission():
 
 
 def test_loop_config_conflicts_refuse_to_start(capsys):
-    for env in ({"SIM_ALC_LOOP": "modern"},                               # legacy chain
+    for env in ({"SIM_TX_CHAIN": "legacy", "SIM_ALC_LOOP": "modern"},     # legacy chain named
                 {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "modern", "SIM_ALC_PRESET": "modern"},
                 {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "ideal", "SIM_ALC_OVERSHOOT_DB": "3"},
                 {"SIM_TX_CHAIN": "rig", "SIM_ALC_LOOP": "ideal", "SIM_ALC_LOOP_LEVEL_DB": "1"},
@@ -747,7 +747,7 @@ def test_calibration_says_off_on_the_legacy_chain_too(tmp_path, monkeypatch):
     """The loop's knobs in the caller's environment with no SIM_ALC_LOOP beside
     them would be refused by the simulator; the calibration's own off makes them
     inert on either chain (the fold of the sixth review stopped removing them)."""
-    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")      # the legacy chain, named (unset is rig now)
     monkeypatch.delenv("SIM_PROFILE", raising=False)
     monkeypatch.delenv("SIM_ALC_LOOP", raising=False)
     monkeypatch.setenv("SIM_ALC_LOOP_DRIVE_DB", "6")

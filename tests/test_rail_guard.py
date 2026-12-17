@@ -26,7 +26,8 @@ class GainStub:
 
 
 def test_fade_rail_hit_counts_and_clips():
-    cs = load_sim()
+    # legacy chain named: rail counts/bit-exactness depend on the legacy int16 clip
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     link = make_link(cs, fade=GainStub(1.5))
     x = np.full(cs.NSAMP, 30000, dtype="<i2")      # *1.5 post-fade -> 45000
     y = feed(link, x)
@@ -36,7 +37,8 @@ def test_fade_rail_hit_counts_and_clips():
 
 def test_skew_overflow_clips_not_wraps():
     """Skew has no per-stage clip; pre-guard the unsafe cast WRAPPED here."""
-    cs = load_sim()
+    # legacy chain named: rail counts/bit-exactness depend on the legacy int16 clip
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     link = make_link(cs, fx=make_fx(skew=GainStub(1.5)))
     x = np.full(cs.NSAMP, 30000, dtype="<i2")
     y = feed(link, x)
@@ -45,7 +47,8 @@ def test_skew_overflow_clips_not_wraps():
 
 
 def test_final_guard_bit_exact_in_rail():
-    cs = load_sim()
+    # legacy chain named: rail counts/bit-exactness depend on the legacy int16 clip
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     link = make_link(cs)
     x = np.linspace(-32000, 32000, cs.NSAMP).astype("<i2")
     y = feed(link, x)
@@ -55,7 +58,8 @@ def test_final_guard_bit_exact_in_rail():
 
 def test_rail_frac_reported_in_stats(tmp_path):
     stats = str(tmp_path / "np_stats.json")
-    cs = load_sim()
+    # legacy chain named: rail counts/bit-exactness depend on the legacy int16 clip
+    cs = load_sim(SIM_TX_CHAIN="legacy")
     link = make_link(cs, fade=GainStub(2.0), stats_path=stats)
     x = np.full(cs.NSAMP, 20000, dtype="<i2")      # *2.0 -> 40000, all rail hits
     feed(link, x)

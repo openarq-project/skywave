@@ -27,8 +27,9 @@ Schema (all keys optional; unset -> the consumer's own default):
     [tx]       drive (== TXGAIN)  ·  pa_rapp_p  ·  alc_db
                alc_loop (ideal|modern|legacy: the ALC levelling loop, rig chain only)
                ·  alc_loop_drive_db  ·  alc_loop_level_db  ·  alc_loop_release_ms
-               chain (legacy | rig: TX filter -> ALC -> envelope PA, the order of a
-               real SSB rig; a drive calibrated for one chain is not valid for the other)
+               chain (rig: TX filter -> ALC -> envelope PA, the order of a real SSB
+               rig | legacy; a profile naming none gets the default, rig; a drive
+               calibrated for one chain is not valid for the other)
     [rx]       rig_bpf (off|default|data|narrow)  ·  pad_db  ·  agc (data|voice|1)
     [qrm]      occupancy  ·  inr_db
     [link]     delay_ms  ·  tr_key_ms  ·  tr_unkey_ms

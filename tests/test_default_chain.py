@@ -329,3 +329,175 @@ def test_old_records_without_a_chain_still_read_as_legacy():
     from skywave import sweep_runner
     assert sweep_runner.tx_chain_col({"gain": 1.0}) == "legacy"
     assert sweep_runner.tx_chain_col({}) == ""
+
+
+# ===================================================== fourteenth review (Opus)
+# Findings on 0132b93..b54bd08, each with the case that showed it.
+def _spec_env(monkeypatch, tmp_path):
+    from skywave import sweep_runner
+    monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
+    (tmp_path / "results").mkdir(exist_ok=True)
+    for k in ("TXGAIN", "EQUAL_GAIN", "SKYW_ALLOW_UNCALIBRATED", "SKYW_TXGAIN_CHAIN",
+              "SIM_TX_CHAIN", "SIM_FM_PORT", "SIM_COMPLIANCE", "SIM_PROFILE",
+              "SIM_TXGAIN_A", "SIM_TXGAIN_B"):
+        monkeypatch.delenv(k, raising=False)
+    return sweep_runner
+
+
+def test_campaign_gate_checks_the_chains_the_cells_run(tmp_path, monkeypatch):
+    """The start-up gate used to check the PROCESS environment's chain first. With
+    rig the default, a spec whose every cell is an FM cell (or names legacy)
+    was refused for want of a rig gain file no cell would read."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    (tmp_path / "results" / "vara_txgain.txt").write_text("1.5\n")     # legacy file only
+    fm = [{"sigma": 0, "env": {"SIM_FM_PORT": "micspk"}},
+          {"sigma": 300, "env": {"SIM_FM_PORT": "data9600"}}]
+    assert set(sr.require_txgain_for_cells("vara", fm)) == {"legacy"}
+    named = [{"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}]
+    assert set(sr.require_txgain_for_cells("vara", named)) == {"legacy"}
+    # a cell that inherits the default still needs the rig file
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_for_cells("vara", named + [{"sigma": 0}])
+    assert "vara_txgain.rig.txt" in str(ei.value)
+    (tmp_path / "results" / "vara_txgain.rig.txt").write_text("1.1\n")
+    assert set(sr.require_txgain_for_cells("vara", named + [{"sigma": 0}])) == \
+        {"legacy", "rig"}
+    # a pinned TXGAIN: refused only if some cell runs a chain it is not declared for
+    monkeypatch.setenv("TXGAIN", "1.5")
+    sr.require_txgain_for_cells("vara", fm)
+    with pytest.raises(SystemExit):
+        sr.require_txgain_for_cells("vara", [{"sigma": 0}])
+
+
+def test_calibration_hint_is_a_command_that_calibrates_that_chain(tmp_path, monkeypatch):
+    """The calibration reads the SHELL's environment, never a spec's. The hint
+    used to be worked out from the cell's environment: with the shell on legacy
+    and a cell naming rig it gave a command that calibrated legacy."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SIM_TX_CHAIN", "legacy")
+    cell = dict(os.environ, SIM_TX_CHAIN="rig")
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_or_die("vara", cell)
+    assert "`SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep-stressed vara`" in str(ei.value)
+    # shell with no chain named: the plain command calibrates rig
+    monkeypatch.delenv("SIM_TX_CHAIN")
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_or_die("vara", dict(os.environ, SIM_TX_CHAIN="rig"))
+    assert "`skywave-sweep --calibrate-pep-stressed vara`" in str(ei.value)
+    # shell with an FM port set: that shell calibrates legacy, so rig must be named
+    monkeypatch.setenv("SIM_FM_PORT", "micspk")
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_or_die("vara", {"SIM_TX_CHAIN": "rig"})
+    assert "`SIM_TX_CHAIN=rig skywave-sweep --calibrate-pep-stressed vara`" in str(ei.value)
+
+
+def test_messages_say_where_the_chain_came_from(tmp_path, monkeypatch):
+    sr = _spec_env(monkeypatch, tmp_path)
+    (tmp_path / "rig.toml").write_text('[tx]\nchain = "rig"\n')
+    assert sr.tx_chain_source({}) == ("rig", "default")
+    assert sr.tx_chain_source({"SIM_TX_CHAIN": ""}) == ("rig", "default")
+    assert sr.tx_chain_source({"SIM_TX_CHAIN": "rig"}) == ("rig", "named")
+    assert sr.tx_chain_source({"SIM_PROFILE": "rig.toml"}) == ("rig", "profile")
+    assert sr.tx_chain_source({"SIM_FM_PORT": "micspk"}) == ("legacy", "default")
+    with pytest.raises(SystemExit) as ei:
+        sr.require_txgain_or_die("vara", {"SIM_PROFILE": "rig.toml"})
+    msg = str(ei.value)
+    assert "rig.toml" in msg and "the default when no" not in msg
+
+
+def test_default_chain_run_will_not_extend_a_corpus_from_before_the_switch(tmp_path, monkeypatch):
+    """A campaign resumed with its old command line would append rig rows after
+    its legacy rows. The rows would be labelled correctly and the corpus would be
+    mixed without a word. Refused unless the chain is named."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    import csv
+    from skywave.results_schema import COLUMNS
+    out = tmp_path / "old.csv"
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, COLUMNS)
+        w.writeheader()
+        w.writerow(dict.fromkeys(COLUMNS, "") | {"modem": "vara", "rig_gen": "8",
+                                                 "tx_chain": "legacy", "status": "ok"})
+    unnamed = [{"sigma": 0}]
+    with pytest.raises(SystemExit) as ei:
+        sr.refuse_default_chain_on_older_corpus(str(out), unnamed)
+    msg = str(ei.value)
+    assert "old.csv" in msg and "SIM_TX_CHAIN=legacy" in msg and "SIM_TX_CHAIN=rig" in msg
+    # naming the chain, either one, is the caller's word: allowed
+    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_TX_CHAIN": "rig"}}])
+    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}])
+    # an FM cell resolves to legacy by the rule: the same instrument as the old rows
+    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_FM_PORT": "micspk"}}])
+    # a corpus of this generation, a new file and an empty file are not refused
+    new = tmp_path / "new.csv"
+    with open(new, "w", newline="") as f:
+        w = csv.DictWriter(f, COLUMNS)
+        w.writeheader()
+        w.writerow(dict.fromkeys(COLUMNS, "") | {"modem": "vara", "rig_gen": "9",
+                                                 "tx_chain": "rig", "status": "ok"})
+    sr.refuse_default_chain_on_older_corpus(str(new), unnamed)
+    sr.refuse_default_chain_on_older_corpus(str(tmp_path / "absent.csv"), unnamed)
+    (tmp_path / "empty.csv").write_text("")
+    sr.refuse_default_chain_on_older_corpus(str(tmp_path / "empty.csv"), unnamed)
+
+
+def test_per_station_gain_on_a_rig_cell_must_name_its_chain(tmp_path, monkeypatch):
+    """SIM_TXGAIN_A / SIM_TXGAIN_B replace TXGAIN for one station in the simulator.
+    They are absolute drives, calibrated for one chain like a pinned TXGAIN, and
+    the runner never looked at them: an asymmetric spec written for legacy drove
+    rig with its legacy number."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    (tmp_path / "results" / "vara_txgain.rig.txt").write_text("1.1\n")
+    (tmp_path / "results" / "vara_txgain.txt").write_text("1.5\n")
+    (tmp_path / "qrp.toml").write_text('[reverse]\ndrive = 0.6\n')
+    for env in ({"SIM_TXGAIN_B": "0.6"}, {"SIM_TXGAIN_A": "1.2", "SIM_TX_CHAIN": "rig"},
+                {"SIM_PROFILE": "qrp.toml"}):
+        with pytest.raises(SystemExit) as ei:
+            sr.require_txgain_or_die("vara", env)
+        assert "SKYW_TXGAIN_CHAIN=rig" in str(ei.value), env
+        assert "SIM_TXGAIN_" in str(ei.value) or "[reverse] drive" in str(ei.value)
+    sr.require_txgain_or_die("vara", {"SIM_TXGAIN_B": ""})            # empty = not set
+    sr.require_txgain_or_die("vara", {"SIM_TXGAIN_B": "0.6", "SIM_TX_CHAIN": "legacy"})
+    sr.require_txgain_or_die("vara", {"SIM_TXGAIN_B": "0.6", "SIM_FM_PORT": "micspk"})
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    sr.require_txgain_or_die("vara", {"SIM_TXGAIN_B": "0.6"})
+    sr.require_txgain_or_die("vara", {"SIM_PROFILE": "qrp.toml"})
+
+
+@pytest.mark.parametrize("env, knob", [
+    ({"SIM_FM_PORT": "micspk", "SIM_ALC_LOOP": "ideal"}, "SIM_ALC_LOOP"),
+    ({"SIM_COMPLIANCE": "1", "SIM_PA_SIDEBAND": "ssb"}, "SIM_PA_SIDEBAND"),
+])
+def test_fm_and_compliance_refusals_do_not_advise_the_refused_chain(env, knob, capsys):
+    """An FM-port or compliance run cannot take SIM_TX_CHAIN=rig, so a refusal of
+    a rig-only knob there must not tell the user to set it."""
+    cs = load_shipped(**env)
+    assert cs.build_channel_effects() == 2
+    err = capsys.readouterr().err
+    assert knob in err and "set SIM_TX_CHAIN=rig" not in err and "unset" in err
+
+
+def test_hfchan_empty_profile_chain_names_no_chain(tmp_path):
+    """`[tx] chain = ""` names no chain: the default, as in the simulator."""
+    from test_hfchan import _run as hf, _sha, _two_tone
+    inp = tmp_path / "in.raw"
+    _two_tone(inp, 20000.0)
+    (tmp_path / "e.toml").write_text('[noise]\nsigma = 300\n[tx]\nchain = ""\n')
+    (tmp_path / "n.toml").write_text('[noise]\nsigma = 300\n')
+    hf(inp, tmp_path / "e.raw", "--profile", tmp_path / "e.toml", "--seed", "3", "--quiet")
+    hf(inp, tmp_path / "n.raw", "--profile", tmp_path / "n.toml", "--seed", "3", "--quiet")
+    assert _sha(tmp_path / "e.raw") == _sha(tmp_path / "n.raw")
+
+
+def test_campaign_start_line_names_each_chain_and_its_source(tmp_path, monkeypatch):
+    """A spec arm labelled "legacy" that sets no chain runs rig since RIG_GEN 9.
+    The start of the run says which chain each group of cells resolved to and
+    why, so that is visible before the first row."""
+    sr = _spec_env(monkeypatch, tmp_path)
+    cells = [{"sigma": 0, "label": "clean-legacy"}, {"sigma": 300},
+             {"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}},
+             {"sigma": 0, "env": {"SIM_FM_PORT": "micspk"}}]
+    lines = sr.tx_chain_summary(cells)
+    text = "\n".join(lines)
+    assert "rig" in text and "2 cell" in text and "no SIM_TX_CHAIN named" in text
+    assert "legacy" in text and "named" in text and "FM port" in text

@@ -29,8 +29,9 @@ instrument as in gen 8. No signal path is new: an unset sideband run gives the
 bytes SIM_TX_CHAIN=rig gave in gen 8, and SIM_TX_CHAIN=legacy gives the bytes an
 unset run gave (pinned in tests/test_default_chain.py). What changes for a
 sideband corpus that names no chain: the PA acts on the RF envelope after the TX
-filter, the signal arrives 10.6 ms later, the peak statistics are the RF envelope
-peak, and the drive comes from its own calibration file
+filter, the signal arrives later by the PA's delay (10.6 ms with the default `data`
+TX filter, 5.3 ms with a filter that starts at 300 Hz), the peak statistics are the
+RF envelope peak, and the drive comes from its own calibration file
 (results/<modem>_txgain.rig.txt; a missing one stops the run). Sideband rows are
 NOT comparable across this boundary unless both name the chain: filter on the
 `tx_chain` column, which every row since the knob existed carries, not on rig_gen

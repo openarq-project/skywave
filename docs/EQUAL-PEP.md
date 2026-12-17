@@ -12,13 +12,21 @@ that modem's transmit audio before the PEP clip. Calibration writes one number p
 modem to a gain file under `results/` (named per transmit chain, see "One
 calibration per transmit chain" below), and `sweep_runner` applies it
 automatically to every cell, so all modems in a campaign transmit at the same
-PEP. Under the legacy chain a modem without a cal file runs at `TXGAIN=1.0`
-(uncalibrated) -- fine for a single-modem smoke, but **not** a fair cross-modem
-comparison. Under the default `rig` chain a missing gain file stops the run.
+PEP. A campaign run (`skywave-sweep <modem> <cells> <out>`) stops when the gain
+file for a chain its cells use is missing, on either chain. The explicit ways
+round that are a pinned `TXGAIN` (with `SKYW_TXGAIN_CHAIN=rig` on the rig chain),
+`EQUAL_GAIN=1`, or `SKYW_ALLOW_UNCALIBRATED=1` for a deliberate smoke, which
+runs at `TXGAIN=1.0`: fine for one modem, **not** a fair cross-modem comparison.
 
 ## Measuring it: `--calibrate-pep`
 
     skywave-sweep --calibrate-pep <modem> [target_dbfs] [payload] [timeout]
+
+This single-run form writes a gain file only on the legacy chain
+(`SIM_TX_CHAIN=legacy`, an FM-port run or a compliance run), and the example
+below is such a run. On the default `rig` chain it measures, prints the gain
+and writes nothing: the gain file there comes from `--calibrate-pep-stressed`
+(see "One calibration per transmit chain" and "Calibrating under `rig`").
 
 This runs the modem once on a clean channel (`SIGMA=0`) at `TXGAIN=1.0` with signal
 stats on, reads its robust TX peak, and writes the `TXGAIN` that puts that peak at
@@ -29,7 +37,7 @@ the target:
 Defaults: `target_dbfs=-1` (1 dB below the int16 full-scale rail, leaving headroom
 for the constructive fade-up and noise before the rail), `payload=1500`, `timeout=70`.
 
-    $ skywave-sweep --calibrate-pep armstrong
+    $ SIM_TX_CHAIN=legacy skywave-sweep --calibrate-pep armstrong
     measuring armstrong TX peak (clean run, payload=1500 B) ...
       .11: robust_peak=17232 (-5.6 dBFS)  rms=4600  papr=11.4 dB
       .22: robust_peak=17232 (-5.6 dBFS)  rms=4600  papr=11.4 dB
@@ -82,7 +90,10 @@ selects the chain through its spec `env` or a profile. A spec that uses `rig`
 anywhere with no `rig` calibration stops at load, before any cell runs; the runner
 never substitutes the legacy gain, and under `rig` a missing gain file stops
 the run instead of falling back to 1.0. Each corpus row records its chain in the
-`tx_chain` column.
+`tx_chain` column. The calibration command reads the shell's environment, not a
+spec's: to calibrate a chain the shell does not resolve to, name it on the
+command (`SIM_TX_CHAIN=legacy skywave-sweep --calibrate-pep-stressed <modem>`).
+The runner's refusal prints the exact command.
 
 The runner cannot check a gain it did not choose. If the caller pins `TXGAIN`
 itself (a launcher that reads the calibration file and exports it, or a deliberate
@@ -92,6 +103,13 @@ launcher still exporting the legacy file's gain. The declaration is checked both
 ways: a gain declared for `rig` will not drive a legacy cell either, so one pinned
 gain cannot serve a spec that mixes chains. This check comes before the
 `EQUAL_GAIN` and `SKYW_ALLOW_UNCALIBRATED` escapes.
+
+The same declaration covers a per-station drive: `SIM_TXGAIN_A`, `SIM_TXGAIN_B`,
+or a profile's `[reverse] drive` (which is `SIM_TXGAIN_B`). These replace `TXGAIN`
+for one station inside the simulator and are absolute gains, so on a `rig` cell
+the run stops unless `SKYW_TXGAIN_CHAIN=rig` says the number was chosen for that
+chain. The row's `txgain` column still shows the calibration file's gain, not a
+per-station override.
 
 A `rig` calibration is also specific to the settings that shape the signal ahead
 of the PA: the TX filter (`SIM_RIG_BPF`, `SIM_RIG_ORDER`, a custom band) and the

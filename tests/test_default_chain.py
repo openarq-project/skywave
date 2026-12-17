@@ -501,3 +501,8 @@ def test_campaign_start_line_names_each_chain_and_its_source(tmp_path, monkeypat
     text = "\n".join(lines)
     assert "rig" in text and "2 cell" in text and "no SIM_TX_CHAIN named" in text
     assert "legacy" in text and "named" in text and "FM port" in text
+    # the old-spec hazard itself: a label that names the chain the cell does not run
+    warned = [ln for ln in lines if "WARNING" in ln]
+    assert len(warned) == 1 and "clean-legacy" in warned[0] and "rig" in warned[0]
+    assert not [ln for ln in sr.tx_chain_summary([{"sigma": 0, "label": "trigger-original"}])
+                if "WARNING" in ln]

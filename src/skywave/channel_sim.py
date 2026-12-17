@@ -262,9 +262,17 @@ _CHAIN_NAMED = bool(os.environ.get("SIM_TX_CHAIN", "").strip())
 _RIG_BY_DEFAULT = ("" if _CHAIN_NAMED else
                    " (no SIM_TX_CHAIN was named, and rig is the default chain since "
                    "RIG_GEN 9: SIM_TX_CHAIN=legacy runs the older order)")
-_LEGACY_BY_RULE = ("" if _CHAIN_NAMED else
-                   " (no SIM_TX_CHAIN was named, and an FM-port or SIM_COMPLIANCE "
-                   "run keeps the legacy chain)")
+
+
+def _needs_rig(knobs):
+    """What to tell a run that set a rig-only knob on the legacy chain. An
+    FM-port or compliance run cannot take SIM_TX_CHAIN=rig (it is refused there),
+    so it is told to drop the knob, not to name the chain."""
+    if FM_PORT != "off" or COMPLIANCE:
+        return (f"unset {knobs}: this is an "
+                + ("FM-port" if FM_PORT != "off" else "SIM_COMPLIANCE")
+                + " run, which uses the legacy chain and cannot run rig")
+    return f"set SIM_TX_CHAIN=rig, or unset {knobs}"
 if TX_CHAIN not in TX_CHAINS:
     raise SystemExit(f"channel_sim: unknown SIM_TX_CHAIN='{TX_CHAIN}' "
                      f"(use {'|'.join(TX_CHAINS)})")
@@ -2108,8 +2116,7 @@ def build_channel_effects():
         return 2
     if PA_SIDEBAND and TX_CHAIN != "rig":
         print("channel_sim: SIM_PA_SIDEBAND only applies to the envelope PA — "
-              "set SIM_TX_CHAIN=rig, or unset SIM_PA_SIDEBAND" + _LEGACY_BY_RULE,
-              file=sys.stderr, flush=True)
+              + _needs_rig("SIM_PA_SIDEBAND"), file=sys.stderr, flush=True)
         return 2
     if TX_CHAIN == "rig" and COMPLIANCE:
         print("channel_sim: SIM_TX_CHAIN=rig is the SSB transmitter chain (TX "
@@ -2119,9 +2126,10 @@ def build_channel_effects():
         return 2
     if (ALC_LOOP != "off" or _ALC_LOOP_SET) and TX_CHAIN != "rig":
         print("channel_sim: SIM_ALC_LOOP is the ALC loop of the rig transmit chain, "
-              "inside its envelope PA stage — set SIM_TX_CHAIN=rig, or unset "
-              "SIM_ALC_LOOP" + (f" and {', '.join(_ALC_LOOP_SET)}" if _ALC_LOOP_SET else "")
-              + _LEGACY_BY_RULE, file=sys.stderr, flush=True)
+              "inside its envelope PA stage — "
+              + _needs_rig("SIM_ALC_LOOP" + (f" and {', '.join(_ALC_LOOP_SET)}"
+                                             if _ALC_LOOP_SET else "")),
+              file=sys.stderr, flush=True)
         return 2
     if ALC_LOOP == "off" and _ALC_LOOP_SET:
         print(f"channel_sim: {', '.join(_ALC_LOOP_SET)} only apply with SIM_ALC_LOOP "

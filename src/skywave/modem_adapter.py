@@ -56,7 +56,7 @@ class AdapterConfig:
     payload_bytes: int = 4096
     timeout_s: float = 120.0
     sigma: str = "0"                 # noise std (int16 LSBs); passed through to channel_sim
-    txgain: str = "1.0"              # equal-PEP drive (results/<modem>_txgain.txt)
+    txgain: str = "1.0"              # equal-PEP drive (the chain's results/<modem>_txgain[.rig].txt)
     seed: int = 1234
     np_stats: str = ""               # signal-stats sidecar prefix (channel_sim writes it)
     half_duplex: bool = False

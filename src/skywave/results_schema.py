@@ -158,9 +158,10 @@ integer -- record the change in the changelog below.
     the transmit chain channel_sim ACTUALLY ran (SIM_TX_CHAIN): "legacy" or "rig",
     read back from the row's npstats (the sim writes the key only for a non-legacy
     chain, so stats without it are legacy); "" when the row has no stats or on a
-    pre-existing corpus, which ran legacy. `rig_gen` does NOT separate the two (rig
-    is opt-in and the default is unchanged), so this column is the only per-row
-    marker. Rows are not comparable across it without care, because four existing
+    pre-existing corpus, which ran legacy. `rig_gen` does NOT separate the two: up
+    to generation 8 rig was opt-in, and from generation 9 it is the default for a
+    sideband run while legacy can still be named (and FM-port and compliance runs
+    keep it), so this column is the only per-row marker. Rows are not comparable across it without care, because four existing
     columns change their measurement point under rig:
       * `peak_dbfs` -- the RF ENVELOPE peak at the PA output, after the TX rig
         filter (the PEP), where legacy records a SAMPLE peak before the filter;

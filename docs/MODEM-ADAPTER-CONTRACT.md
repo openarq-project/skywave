@@ -25,7 +25,7 @@ input surface (grow *that*, not ad-hoc `os.environ.get` calls in adapter code).
 | argv[0] | `payload_bytes` | bytes to transfer A→B | 4096 |
 | argv[1] | `timeout_s` | transfer deadline (excludes connect) | 120 |
 | env | `SIGMA` | AWGN std, int16 LSBs (0 = clean); passed through to `channel_sim` | 0 |
-| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.rig.txt`; `_txgain.txt` under `SIM_TX_CHAIN=legacy` and for FM-port runs) | none under `rig` (the run stops); 1.0 under `legacy` |
+| env | `TXGAIN` | equal-PEP drive (`results/<modem>_txgain.rig.txt`; `_txgain.txt` under `SIM_TX_CHAIN=legacy` and for FM-port runs) | from the gain file; `skywave-sweep` stops without it (1.0 only with `EQUAL_GAIN=1` or `SKYW_ALLOW_UNCALIBRATED=1`) |
 | env | `SEED` | RNG seed; the framework varies it per rep | 1234 |
 | env | `NP_STATS` | signal-stats sidecar prefix `channel_sim` writes (feeds per-row snr3k) | "" |
 | env | `SIM_HALF_DUPLEX` | 1 = HD keying in the channel | 0 |
@@ -124,7 +124,9 @@ Downstream tooling should prefer this; the RESULT line stays for the current par
    transmit at a matched peak power. See docs/EQUAL-PEP.md. A sideband run stops
    without that file. The plain `--calibrate-pep` form measures but writes no gain
    file under `rig`. Under `SIM_TX_CHAIN=legacy`, and for an FM-port run, either form
-   writes `results/<mymodem>_txgain.txt`, and a run without it uses 1.0.
+   writes `results/<mymodem>_txgain.txt`. On either chain `skywave-sweep` stops
+   without the file unless `TXGAIN`, `EQUAL_GAIN=1` or `SKYW_ALLOW_UNCALIBRATED=1`
+   is set.
 
 Nothing else changes: the channel, transports, A/B drivers, and scoring are all reused.
 

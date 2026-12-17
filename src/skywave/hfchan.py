@@ -12,11 +12,26 @@ physics that same portable interface -- and adds the four station-chain impairme
 NO other simulator ships (Rapp soft-PA, receiver AGC, P.372 impulsive noise, CW QRM)
 as opt-in flags on top of a drop-in `ch` command line.
 
-DROP-IN COMPATIBILITY with codec2 `ch` (verified against the ch binary):
+COMMAND-LINE COMPATIBILITY with codec2 `ch` (verified against the ch binary). The
+flags, the `--No` bridge and the stderr statistics below are ch's. The SIGNAL PATH
+is ch's only under `--tx-chain legacy`: since RIG_GEN 9 the default transmit chain
+is `rig` (see TX CHAIN below), which puts a transmit filter and an RF-envelope PA
+ahead of the channel. Compared with `--tx-chain legacy`, the default
+  * delays the output by the PA's group delay (10.6 ms with the default transmit
+    filter, printed on the `tx_chain:` stats line), and the output keeps the input's
+    length, so that much of the input's tail is not emitted;
+  * band-limits the transmitted signal to the transmit filter (150-2900 Hz), so a
+    signal with energy outside it reads a lower SNR3k at the same `--No`;
+  * applies --clip and --pa-rapp to the RF envelope, and refuses a ceiling above
+    full scale (32767), which `ch` and the legacy chain accept;
+  * applies a profile's `rig_bpf` as the transmit filter.
+Name `--tx-chain legacy` to use hfchan as a drop-in `ch`, to compare its output
+sample for sample with its input, or to reproduce output from before RIG_GEN 9.
   * I/O contract:  hfchan IN OUT [opts]   ('-' = stdin/stdout; default both '-')
                    raw int16 mono, `--Fs` default 8000.
   * flags:         --No --Fs --freq --gain --clip --mpg --mpp --mpd
-                   --multipath_delay --ssbfilt      (same names + semantics)
+                   --multipath_delay --ssbfilt      (same names; same semantics
+                   under --tx-chain legacy)
   * `--No` bridge (EXACT, cross-checked vs ch at No in {-40,-30,-20,-10}):
                    No = 10^(NodB/10)*1e6 ;  real-domain noise variance = Fs*No/2 ;
                    SNR3k = 10*log10(2*Psig/(No*3000)).
@@ -24,9 +39,12 @@ DROP-IN COMPATIBILITY with codec2 `ch` (verified against the ch binary):
                    ">0.1%%  WARNING output clipping" line, in ch's format, so scripts
                    that scrape ch's stderr keep working.
 
-SKYWAVE EXTRAS (opt-in; off by default so the baseline is a plain AWGN/fade pipe):
-  --pa-rapp P[,VSAT]     Rapp soft-PA (AM/AM), same formula as channel_sim tx_shape
-  --tx-chain rig         the transmit chain of a real SSB rig (see TX CHAIN below)
+SKYWAVE EXTRAS (opt-in, except the transmit chain; with --tx-chain legacy and none
+of these the baseline is a plain AWGN/fade pipe):
+  --pa-rapp P[,VSAT]     Rapp soft-PA (AM/AM): on the RF envelope under rig, on audio
+                         samples (channel_sim's legacy tx_shape formula) under legacy
+  --tx-chain rig|legacy  rig, the default: the transmit chain of a real SSB rig;
+                         legacy: codec2 `ch`'s shape (see TX CHAIN below)
   --agc[=data|voice]     receiver AGC burst-head gain error (rig_effects.RxAgc)
   --impulsive-vd DB[,K]  P.372 Vd-calibrated non-Gaussian noise (rig_effects.ImpulsiveNoise)
   --qrm-occ OCC[,INR]    in-channel CW-Morse QRM (rig_effects.QrmGenerator)
@@ -235,7 +253,9 @@ def build_parser():
     p.add_argument("--freq", "--foff", type=float, default=0.0, dest="freq",
                    help="carrier frequency offset Hz")
     p.add_argument("--gain", type=float, default=1.0, help="linear input gain")
-    p.add_argument("--clip", type=float, default=32767.0, help="analytic-magnitude clip")
+    p.add_argument("--clip", type=float, default=32767.0,
+                   help="clip level: the RF envelope ceiling under --tx-chain rig "
+                        "(at most 32767), an analytic-magnitude clip under legacy")
     p.add_argument("--mpg", action="store_const", const="mpg", dest="ch_preset")
     p.add_argument("--mpp", action="store_const", const="mpp", dest="ch_preset")
     p.add_argument("--mpd", action="store_const", const="mpd", dest="ch_preset")
@@ -321,7 +341,8 @@ def main(argv=None):
             channel_profile.load_profile(prelim.profile))
         p.set_defaults(**from_profile)
     a = p.parse_args(argv)
-    if a.tx_chain is None:             # neither the command line nor a profile named one
+    if not a.tx_chain:                 # neither the command line nor a profile named one
+                                       # (a profile's empty `[tx] chain` names none)
         from skywave import txchain
         a.tx_chain = txchain.DEFAULT_TX_CHAIN
     # set_defaults bypasses argparse's `choices`, so a profile's chain is checked here

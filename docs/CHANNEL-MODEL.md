@@ -980,6 +980,33 @@ the channel physics:
   amateur and military HF practice; full-duplex operation is available but
   should be labeled explicitly wherever it is used, since it structurally
   favors modems that can decode while their own transmitter is keyed.
+- Each row records the keying of its own run: `a_bursts`, `b_bursts`
+  (how often each station keyed, hang time bridged), `collisions` (episodes
+  with both stations transmitting at once) and `collision_s` (their total
+  seconds). They are counted from the simulator's live `[ptt]` and
+  `[collision]` log lines, not from its shutdown summary, which a simulator
+  stopped at teardown often never prints. Blank means keying was not logged
+  (no simulator log from this run, or a full-duplex simulator).
+  - A collision is judged on the raw transmit flag (the modem's PTT under
+    `SIM_PTT`, the level detector under VOX), not on the hang-extended key
+    the bursts are counted on. Under VOX a dip in level inside one overlap
+    can split it into several episodes.
+  - An episode the simulator closed with no length is not counted. It logs
+    one when the two flags change in the same block without overlapping, so
+    the row can read fewer than the simulator's own summary line, by one for
+    each such episode.
+  - On the real-time path the two directions run on two threads and an edge
+    can land one block off: read `collision_s` to about a block (21 ms), and
+    an overlap shorter than a block can go uncounted. The simulator's check
+    is not locked there, so one overlap can be logged twice; the row pairs
+    each start with the end after it and counts it once.
+  - An overlap still open when the log ends counts but adds no seconds.
+  - Use the columns to separate runs before comparing them. VARA on the
+    bench (2026-12-16, 170 clean-channel runs of 8 kB) connected on its
+    second attempt in exactly the runs with one collision. Median goodput was
+    234 B/s in those 111 runs against 185 B/s in the 59 first-attempt runs,
+    but the first-attempt runs ranged from 184 to 246 B/s, and the
+    second-attempt runs finished about 2 s later overall.
 
 ## 12. Scope and limitations
 

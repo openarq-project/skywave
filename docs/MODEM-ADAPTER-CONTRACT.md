@@ -119,8 +119,9 @@ not match, a hard kill too short for the connect window, a knob it cannot honour
 prints one line carrying `FAIL:` or `KILL_BUDGET_SHORT`; on a sweep cell sweep_runner
 quotes that line, writes no row and stops the run. Any other way of dying on a bad
 setting (a bare exception, exit 1) is scored as a `fail` or `fail_connect` row and the
-run carries on, so a refusal must use exit 3. Known gap (2026-12-17): a malformed
-connect-window knob (`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) still raises and exits 1.
+run carries on, so a refusal must use exit 3. A connect-window knob
+(`SKYW_<MODEM>_ATTEMPT_S`, `_ATTEMPTS`) that cannot be read or is out of range is
+refused this way, with a `<MODEM>_CONNECT_WINDOW FAIL:` line.
 
 ## 5. Adding your modem
 

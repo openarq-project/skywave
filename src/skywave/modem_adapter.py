@@ -33,6 +33,7 @@ adapters/example.py -- copy it as a starting point.
 """
 import abc
 import json
+import math
 import os
 import signal
 import statistics
@@ -175,18 +176,31 @@ class ModemAdapter(abc.ABC):
     def _connect_window_from_env(self):
         """SKYW_<NAME>_ATTEMPT_S / SKYW_<NAME>_ATTEMPTS: the per-attempt CONNECT window
         and attempt count (first Mercury, 2026-10-17; armstrong and VARA 2026-10-19,
-        whose deep floors the fixed window censored). Loud on a bad value; silent, and
-        the instrument unchanged, when neither is set."""
+        whose deep floors the fixed window censored). Silent, and the instrument
+        unchanged, when neither is set.
+
+        A value that cannot be read or is out of range is a configuration error:
+        one `<NAME>_CONNECT_WINDOW FAIL:` line and exit 3, which the runner quotes
+        before it stops with no row. It used to raise ValueError, which exits 1:
+        the runner scored that as a failed row and went on to the next cell."""
         up = self.name.upper()
         a = os.environ.get(f"SKYW_{up}_ATTEMPT_S", "").strip()
         n = os.environ.get(f"SKYW_{up}_ATTEMPTS", "").strip()
         if not a and not n:
             return
-        self.attempt_s = float(a) if a else self.attempt_s
-        self.attempts = int(n) if n else self.attempts
-        if not (self.attempt_s > 0 and self.attempts >= 1):
-            raise ValueError(f"SKYW_{up}_ATTEMPT_S={a!r} / SKYW_{up}_ATTEMPTS={n!r}: "
-                             "need a window > 0 and at least 1 attempt")
+        try:
+            attempt_s = float(a) if a else self.attempt_s
+            attempts = int(n) if n else self.attempts
+            ok = math.isfinite(attempt_s) and attempt_s > 0 and attempts >= 1
+        except ValueError:
+            ok = False
+        if not ok:
+            said = " / ".join(f"SKYW_{up}_{k}={v!r}"
+                              for k, v in (("ATTEMPT_S", a), ("ATTEMPTS", n)) if v)
+            print(f"{up}_CONNECT_WINDOW FAIL: {said}: need a window in seconds "
+                  f"above 0 and a whole number of attempts, at least 1", flush=True)
+            raise SystemExit(3)
+        self.attempt_s, self.attempts = attempt_s, attempts
         # Each failed attempt costs its window plus the ABORT/LISTEN pause; the budget
         # never shrinks below the adapter's own default.
         self.connect_timeout_s = max(type(self).connect_timeout_s,

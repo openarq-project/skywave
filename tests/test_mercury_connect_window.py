@@ -76,6 +76,8 @@ def test_a_bad_knob_exits_3_as_a_process(tmp_path):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SIM_", "SKYW_"))}
     env["SKYW_MERCURY_ATTEMPT_S"] = "ninety"
+    # this tree's package, not whichever skywave is installed
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.dirname(merc.__file__)))
     code = ("from skywave.modem_adapter import AdapterConfig\n"
             "from skywave.adapters import mercury as m\n"
             "m.MercuryAdapter._gate_provenance = lambda self: {}\n"

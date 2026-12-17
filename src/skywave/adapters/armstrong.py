@@ -70,7 +70,11 @@ class ArmstrongAdapter(ModemAdapter):
         # the first burst. Tunable via ARM_SETTLE_S for an unusually slow virt_time host.
         self._virt = (self.sock and
                       os.environ.get("SIM_CLOCK", "virt_time").strip() == "virt_time")
-        self.settle_s = float(os.environ.get("ARM_SETTLE_S", "0.3" if self._virt else "2.0"))
+        _settle = os.environ.get("ARM_SETTLE_S", "0.3" if self._virt else "2.0")
+        try:
+            self.settle_s = float(_settle)
+        except ValueError:
+            raise ValueError(f"ARM_SETTLE_S={_settle!r}: not a number of seconds") from None
         self.sockdir = (os.environ.get("SIM_SOCK_DIR", "").strip()
                         or f"/tmp/skywave-armsock-{os.getpid()}")
         if self.sock:
@@ -95,7 +99,10 @@ class ArmstrongAdapter(ModemAdapter):
         # (`scan_telemetry`): the orderly close in `teardown_stations` waits on them.
         self._linked, self._down, self._eof = set(), set(), set()
         # Orderly-close bound (teardown_stations), validated here so a bad value
-        # fails the cell at construction, not inside the run's `finally`.
+        # is refused at construction (run_adapter: exit 3, the run stops), not
+        # met inside the run's `finally`. Every setting this constructor cannot
+        # honour raises ValueError for that reason; another exception type would
+        # exit 1 and be scored as a failed row per cell.
         _cw = os.environ.get("SKYW_CLOSE_WAIT_S", "").strip()
         try:
             self.close_wait_s = float(_cw) if _cw else 120.0
@@ -106,7 +113,16 @@ class ArmstrongAdapter(ModemAdapter):
         # A session cell's kill-budget check (ModemAdapter) counts the orderly close.
         self.session_teardown_s = self.close_wait_s + 15.0
         if self.direction not in ("ab", "ba"):
-            raise RuntimeError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
+            raise ValueError(f"SKYW_DIRECTION must be ab or ba (got {self.direction!r})")
+        # Both are checked again where they are used (session_endpoints,
+        # start_stations); here they are refused before the simulator starts.
+        if cfg.session and self.direction != "ab":
+            raise ValueError("SKYW_SESSION needs SKYW_DIRECTION=ab (the session "
+                             "script fixes who sends each turn)")
+        try:
+            self._check_session_flags()
+        except RuntimeError as e:
+            raise ValueError(str(e)) from None
         # Connect-then-fade cells: hold the data phase off until SIM_ATTEN_SCHEDULE's
         # first step has landed (+ this many extra seconds), so the whole transfer
         # runs at the held (post-step) attenuation instead of starting at the flat
@@ -116,10 +132,10 @@ class ArmstrongAdapter(ModemAdapter):
             try:
                 self.data_hold_s = float(_hold)
             except ValueError:
-                raise RuntimeError(
-                    f"SKYW_DATA_HOLD_AFTER_STEP_S must be a float (got {_hold!r})")
+                raise ValueError(
+                    f"SKYW_DATA_HOLD_AFTER_STEP_S must be a float (got {_hold!r})") from None
             if self.data_hold_s < 0:
-                raise RuntimeError(
+                raise ValueError(
                     f"SKYW_DATA_HOLD_AFTER_STEP_S must be >= 0 (got {self.data_hold_s})")
         else:
             self.data_hold_s = None

@@ -306,20 +306,3 @@ def test_a_pin_violation_at_construction_is_exit_3_for_every_adapter(capsys):
     assert rc == 3
     assert out.strip() == "FAIL: loopback: binary not found: /nowhere/x"
 
-
-def test_run_cell_quotes_a_config_refusal(tmp_path):
-    """The line run_adapter prints, through the runner's own search: stamped,
-    after other output, and with the traceback behind it."""
-    said = None
-    out = ["[+  0.012] armstrong provenance: UNRESOLVED\n",
-           "[+  0.013] ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S='soon': not a "
-           "number of seconds\n",
-           "[+  0.014] Traceback (most recent call last):\n",
-           "[+  0.014] ValueError: SKYW_CLOSE_WAIT_S='soon': not a number of seconds\n"]
-    stripped = [re.sub(r"^\[\+[\d. ]+\]\s*", "", ln).strip() for ln in out]
-    for ln in stripped:
-        if "KILL_BUDGET_SHORT" in ln or "FAIL:" in ln:
-            said = ln
-            break
-    assert said == ("ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S='soon': not a number "
-                    "of seconds")

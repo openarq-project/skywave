@@ -81,17 +81,26 @@ class AdapterConfig:
 
         def g(k, d):
             return (e.get(k, d) or d).strip()
+
+        def num(kind, what, text):
+            # a refusal has to say which setting it was (run_adapter prints it)
+            try:
+                return kind(text)
+            except ValueError:
+                raise ValueError(f"{what}{text!r}: not "
+                                 + ("a whole number" if kind is int else "a number")
+                                 ) from None
         return cls(
-            payload_bytes=int(argv[0]) if len(argv) > 0 else 4096,
-            timeout_s=float(argv[1]) if len(argv) > 1 else 120.0,
+            payload_bytes=num(int, "payload size ", argv[0]) if len(argv) > 0 else 4096,
+            timeout_s=num(float, "timeout ", argv[1]) if len(argv) > 1 else 120.0,
             sigma=g("SIGMA", "0"),
             txgain=g("TXGAIN", "1.0"),
-            seed=int(g("SEED", "1234") or "1234"),
+            seed=num(int, "SEED=", g("SEED", "1234") or "1234"),
             np_stats=g("NP_STATS", ""),
             half_duplex=g("SIM_HALF_DUPLEX", "0") == "1",
             ptt=g("SIM_PTT", "0") == "1",
             watterson=g("SIM_WATTERSON", "off"),
-            progress_s=float(g("SKYW_PROGRESS_S", "0") or "0"),
+            progress_s=num(float, "SKYW_PROGRESS_S=", g("SKYW_PROGRESS_S", "0") or "0"),
             session=g("SKYW_SESSION", ""),
             env=e,
         )
@@ -495,14 +504,26 @@ def run_adapter(adapter_cls, argv=None, env=None) -> int:
     would fail every later cell the same way, so it is a refusal: one
     `<NAME>_CONFIG FAIL:` line and exit code 3, on which the runner stops with no
     row. Left to propagate it would exit 1, a `fail` row per cell. The traceback
-    still goes to stderr. Other exception types, and anything out of run(), are
-    not known to be settings and propagate unchanged."""
+    follows on stderr, AFTER the line: the runner reads both streams merged and
+    quotes the first line carrying `FAIL:`, and a traceback echoes the message.
+
+    A modem pin that is not met, or provenance that cannot be established
+    (modem_provenance), is the same kind of refusal for every adapter: `FAIL:`
+    and the gate's own text (a header, then one `- problem` line each), exit 3,
+    no traceback. Only mercury's __main__ used to catch these.
+
+    Other exception types, and anything out of run(), are not known to be
+    settings and propagate unchanged."""
+    from skywave.modem_provenance import PinViolation, ProvenanceError
     try:
         adapter = adapter_cls(AdapterConfig.from_env(argv=argv, env=env))
+    except (PinViolation, ProvenanceError) as e:
+        print(f"FAIL: {e}", flush=True)
+        return 3
     except ValueError as e:
-        traceback.print_exc()
-        sys.stderr.flush()
         name = str(getattr(adapter_cls, "name", "modem")).upper()
         print(f"{name}_CONFIG FAIL: {' '.join(str(e).split())}", flush=True)
+        traceback.print_exc()
+        sys.stderr.flush()
         return 3
     return adapter.run()

@@ -1498,6 +1498,28 @@ def _refusing_cell(tmp_path, monkeypatch, lines, rc):
                                                   "timeout": 60}, 0, w, f, "spec")
 
 
+def test_run_cell_quotes_a_config_refusal_not_its_traceback(tmp_path, monkeypatch):
+    """What run_adapter prints for a setting it cannot read, as the runner reads
+    it: after other output, with the traceback (which echoes the message) behind
+    it. The runner quotes the refusal line."""
+    _clear_gain_env(monkeypatch)
+    monkeypatch.delenv("SIM_TX_CHAIN", raising=False)
+    with pytest.raises(SystemExit) as e:
+        _refusing_cell(tmp_path, monkeypatch,
+                       ["armstrong provenance: UNRESOLVED [UNPINNED]\n",
+                        "ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S='soon': not a "
+                        "number of seconds\n",
+                        "Traceback (most recent call last):\n",
+                        "ValueError: SKYW_CLOSE_WAIT_S='soon': not a number of "
+                        "seconds\n"], rc=3)
+    msg = str(e.value)
+    assert "refused to run" in msg and "exit 3" in msg
+    assert ("ARMSTRONG_CONFIG FAIL: SKYW_CLOSE_WAIT_S='soon': not a number of "
+            "seconds (log: ") in msg
+    assert "Traceback" not in msg and "ValueError" not in msg
+    assert list(csv.DictReader(open(tmp_path / "row.csv"))) == []
+
+
 def test_run_cell_stops_the_run_when_the_adapter_refuses(tmp_path, monkeypatch):
     _clear_gain_env(monkeypatch)
     monkeypatch.delenv("SIM_TX_CHAIN", raising=False)

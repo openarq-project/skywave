@@ -290,3 +290,54 @@ def test_what_it_cannot_read_is_an_error_not_a_guess(tmp_path, args, says):
     assert r.stdout == ""                    # no half answer for a parser to read
     assert says in r.stderr
     assert "Traceback" not in r.stderr
+
+
+# ---- the nineteenth review (Opus, main..713c158) ------------------------------
+
+def test_a_pinned_gain_the_start_gate_refuses_is_a_problem(root, monkeypatch):
+    """require_txgain_or_die refuses a TXGAIN pinned by the caller on a
+    non-legacy chain unless SKYW_TXGAIN_CHAIN declares it for that chain. A
+    launcher that did not hear this would calibrate (airtime), and then every
+    tier would stop at load."""
+    spec = _spec(root, [{"sigma": 0}])
+    monkeypatch.setenv("TXGAIN", "0.9")
+    st = _status("loopback", [spec])
+    assert st["gain_source"] == "TXGAIN"
+    assert len(st["problems"]) == 1, st["problems"]
+    assert "TXGAIN=0.9" in st["problems"][0]
+    assert "SKYW_TXGAIN_CHAIN=rig" in st["problems"][0]
+    # the runner's own words: it refuses the same run
+    with pytest.raises(SystemExit) as e:
+        sr.require_txgain_or_die("loopback")
+    assert str(e.value) in st["problems"][0]
+
+
+def test_a_gain_declared_for_one_chain_is_a_problem_for_the_other(root, monkeypatch):
+    spec = _spec(root, [{"sigma": 0}, {"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}])
+    monkeypatch.setenv("TXGAIN", "0.9")
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    st = _status("loopback", [spec])
+    assert len(st["problems"]) == 1, st["problems"]
+    assert "legacy" in st["problems"][0] and "SKYW_TXGAIN_CHAIN=rig" in st["problems"][0]
+
+
+def test_a_pinned_gain_the_start_gate_accepts_is_not_a_problem(root, monkeypatch):
+    monkeypatch.setenv("TXGAIN", "0.9")
+    legacy = _spec(root, [{"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}], "l.json")
+    assert _status("loopback", [legacy])["problems"] == []      # legacy: as always
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    assert _status("loopback", [_spec(root, [{"sigma": 0}])])["problems"] == []
+
+
+def test_a_registry_the_runner_cannot_load_is_exit_2_and_leaves_nothing(tmp_path):
+    """sweep_runner refuses a malformed adapters.json when it is IMPORTED. That
+    is still "cannot answer": exit 2, nothing on stdout, and the logs directory
+    the import made is taken away like any other."""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "adapters.json").write_text("{not json")
+    r = _cli(["loopback", _spec(tmp_path, [{"sigma": 0}])], root)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout == "" and "adapters.json" in r.stderr
+    assert "Traceback" not in r.stderr
+    assert os.listdir(root) == ["adapters.json"]

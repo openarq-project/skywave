@@ -165,7 +165,8 @@ with code 3 before it opens any audio. What this covers and what it does not:
   runner's checks; the runner does not vouch for that number, so the entry
   must carry `SKYW_TXGAIN_CHAIN` beside it (in the entry: a declaration in the
   shell does not cover it, and the runner prints a line saying so). An entry
-  key that is empty or 1.0 sets no drive and changes nothing. The runner never loads the
+  key that is empty or 1.0 is not a drive of the entry's own, so the runner
+  still declares for the cell. The runner never loads the
   simulator module into its own process, so its shell is not judged by this
   rule: a pinned `TXGAIN` with every cell on `legacy` runs as before.
 - `bench_pipes.launch_channel_sim` turns that exit into a stop of its caller:

@@ -253,12 +253,55 @@ def test_the_runner_does_not_declare_a_drive_it_did_not_check(tmp_path, monkeypa
     assert load_sim(**_sim_env_from(own)).TX_CHAIN == "rig"
 
 
+@pytest.mark.parametrize("extra", [
+    {"SIM_TXGAIN_B": ""},                 # the way to switch a profile's reverse drive off
+    {"SIM_TXGAIN_A": " "},
+    {"TXGAIN": "1.0"}, {"SIM_TXGAIN_A": "1"},     # unity claims no calibration
+], ids=lambda e: ",".join(f"{k}={v!r}" for k, v in e.items()))
+def test_an_entry_that_sets_no_real_drive_does_not_cost_the_cell_its_declaration(
+        tmp_path, monkeypatch, extra):
+    """A drive key in extra_env that is empty or unity is not a drive of the
+    entry's own. The cell's other drives are the ones the runner checked, so the
+    runner still declares for them; withholding it would have the simulator
+    refuse the runner's own gain (SIM_TXGAIN_B="" falls back to TXGAIN there)."""
+    for k in ("TXGAIN", "SKYW_TXGAIN_CHAIN", "SIM_TX_CHAIN", "EQUAL_GAIN"):
+        monkeypatch.delenv(k, raising=False)
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+                    extra_env=extra)
+    assert env.get("SKYW_TXGAIN_CHAIN") == "rig"
+    load_sim(**_sim_env_from(env))                   # and the simulator takes it
+
+
+def test_the_runner_says_where_an_entrys_declaration_goes(tmp_path, monkeypatch, capsys):
+    """The simulator's refusal says to set SKYW_TXGAIN_CHAIN. For a drive that an
+    adapter entry sets, the shell is the wrong place (the runner takes the
+    shell's declaration out of such a cell): the runner says so, by key."""
+    for k in ("SIM_TX_CHAIN", "EQUAL_GAIN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TXGAIN", "1.3")
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")       # covers the shell's TXGAIN only
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+                    extra_env={"SIM_TXGAIN_B": "0.5"})
+    assert "SKYW_TXGAIN_CHAIN" not in env
+    said = capsys.readouterr().out
+    assert "SIM_TXGAIN_B=0.5" in said and "extra_env" in said
+    assert "SKYW_TXGAIN_CHAIN=rig" in said
+    # nothing is said when the entry declares for itself
+    _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+              extra_env={"SIM_TXGAIN_B": "0.5", "SKYW_TXGAIN_CHAIN": "rig"})
+    assert "extra_env" not in capsys.readouterr().out
+
+
 def test_the_runner_never_judges_its_own_shell_by_the_simulators_rule(tmp_path, monkeypatch):
     """The runner allows a pinned, undeclared TXGAIN when every cell runs legacy.
     Building the row for a cell with an attenuation schedule used to import the
     simulator module into the RUNNER's process, where the module reads the
     shell (default chain rig, TXGAIN pinned, nothing declared) and would refuse
     it: exit 3 after the cell had run, the row lost."""
+    # Not from the module cache: an earlier test in this process has loaded the
+    # simulator, and an import of it here would find that copy and never run
+    # its checks, which is how this test could pass on the code it is about.
+    monkeypatch.delitem(sys.modules, "skywave.channel_sim", raising=False)
     for k in ("SKYW_TXGAIN_CHAIN", "SIM_TX_CHAIN", "EQUAL_GAIN"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("TXGAIN", "1.19")

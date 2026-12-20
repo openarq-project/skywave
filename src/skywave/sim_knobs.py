@@ -36,6 +36,8 @@ KNOBS = (
      "fixed channel noise std in int16 LSBs at the reference rate, added after the peak clip [0.0]"),
     ("TXGAIN", "Signal level and noise", "value", "GAIN",
      "transmitter drive level, applied before the PEP clip [1.0]"),
+    ("SKYW_TXGAIN_CHAIN", "Signal level and noise", "value", "CHAIN",
+     "the chain the drive was calibrated for; a drive other than 1 on rig needs `rig` here"),
     ("SIM_ATTEN_DB", "Signal level and noise", "value", "DB",
      "path-loss attenuation on the signal only, after fade and before the delay line and noise [0.0]"),
     ("SIM_ATTEN_SCHEDULE", "Signal level and noise", "value", "SPEC",

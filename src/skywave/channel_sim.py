@@ -26,6 +26,10 @@ flowing on its own clock, exactly as the two pipes did.
 
 Env:
   TXGAIN   transmitter drive (sets the drive level); applied before the PEP clip [1.0]
+  SKYW_TXGAIN_CHAIN  the transmit chain TXGAIN / SIM_TXGAIN_A / SIM_TXGAIN_B were
+           calibrated for. On a chain other than legacy (rig is the default) a
+           drive other than 1.0 is refused, exit code 3, unless this names that
+           chain. See the note at GAIN_CHAIN.
   SIGMA    fixed channel noise std (int16 LSBs), added after the peak clip.
            Specified AT THE REFERENCE CABLE RATE (SIM_SIGMA_REF_FS): the injected
            per-sample std is scaled by sqrt(FS/REF), keeping the modem-passband
@@ -780,6 +784,41 @@ SIGMA_BA = float(_sba) * SIGMA_SCALE if _sba else SIGMA
 GAIN_A = float(os.environ.get("SIM_TXGAIN_A", "").strip() or GAIN)
 GAIN_B = float(os.environ.get("SIM_TXGAIN_B", "").strip() or GAIN)
 ASYM = (SIGMA_AB != SIGMA_BA) or (GAIN_A != GAIN_B)
+# A drive belongs to the chain it was calibrated for (see SIM_TX_CHAIN above:
+# legacy takes a sample peak before the TX filter, rig the RF envelope peak after
+# it, and one modem gets a different gain from each). sweep_runner refuses an
+# undeclared drive on a non-legacy chain; so does the simulator, because not
+# every launcher is the runner: a driver that reads results/<modem>_txgain.txt
+# itself and exports it would otherwise run that legacy number through rig, the
+# default chain since RIG_GEN 9, with nothing said.
+#   * SKYW_TXGAIN_CHAIN=<chain> declares the drive(s) in this environment for
+#     that chain. The runner sets it for the cells whose gain it chose itself.
+#   * Only a station drive other than 1.0 needs it: unity is no calibration, and
+#     it is what a bare simulator and a calibration run use.
+#   * Legacy needs none, as before, and ignores one given for another chain.
+#   * A rig chain named beside the FM port or SIM_COMPLIANCE is not asked: the
+#     simulator refuses that run by name (build_channel_effects), and telling
+#     it to declare a drive first would send the caller the wrong way.
+# Exit code 3: a configuration refusal (as an adapter's is), which
+# bench_pipes.launch_channel_sim turns into a stop for its caller.
+GAIN_CHAIN = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
+if (TX_CHAIN != "legacy" and GAIN_CHAIN != TX_CHAIN and (GAIN_A != 1.0 or GAIN_B != 1.0)
+        and FM_PORT == "off" and not COMPLIANCE):
+    _drives = [f"{_k}={os.environ[_k].strip()}"
+               for _k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B")
+               if os.environ.get(_k, "").strip() and float(os.environ[_k]) != 1.0]
+    print(f"channel_sim: {' and '.join(_drives)} "
+          f"{'sets' if len(_drives) == 1 else 'set'} a transmit drive, and this run "
+          f"uses the {TX_CHAIN} transmit chain{_RIG_BY_DEFAULT}. A drive is an "
+          f"absolute gain, valid only for the chain it was calibrated for: a number "
+          f"from results/<modem>_txgain.txt is a legacy calibration. If this drive "
+          f"was chosen for {TX_CHAIN} (from results/<modem>_txgain.{TX_CHAIN}.txt, "
+          f"or on purpose), set SKYW_TXGAIN_CHAIN={TX_CHAIN}; if it was calibrated "
+          f"for the legacy chain, run with SIM_TX_CHAIN=legacy, or unset the drive."
+          + (f" (SKYW_TXGAIN_CHAIN={GAIN_CHAIN} declares it for another chain.)"
+             if GAIN_CHAIN else ""),
+          file=sys.stderr, flush=True)
+    raise SystemExit(3)
 # One-way blackout ONSET (V2DP-1 G2 wrongness cell, 2026-08-15): with
 # SIM_SIGMA_BA set, SIM_SIGMA_BA_ONSET_S=<seconds> delays it — the B->A
 # link runs the symmetric base SIGMA until `onset` audio-clock seconds

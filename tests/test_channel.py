@@ -82,7 +82,7 @@ def test_channel_effects_are_actually_built():
 # --- direction wiring: A->B uses the A-side levels -------------------------
 
 def test_channel_uses_A_side_levels():
-    ch = Channel(ChannelConfig(sigma=200, gain=1.0, gain_a=1.2, gain_b=0.8,
+    ch = Channel(ChannelConfig(sigma=200, gain=1.0, gain_a=1.2, gain_b=0.8, gain_chain="rig",
                                sigma_ab=200.0, sigma_ba=9000.0))
     assert ch._link.gain == 1.2               # GAIN_A, not GAIN_B
     assert ch._link.sigma == 200.0            # SIGMA_AB, not SIGMA_BA

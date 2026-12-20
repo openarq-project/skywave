@@ -192,7 +192,7 @@ def test_link_fades_and_shifts_the_pa_output_with_no_delay_of_their_own(chan):
     delay in the Link (let alone the old 127 per stage) fails this."""
     vsat, gain = 16000.0, 2.0
     foff = "SIM_FOFF_HZ" in chan
-    env = dict(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain, SIM_LINK_DELAY_MS="0",
+    env = dict(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain, SKYW_TXGAIN_CHAIN="rig", SIM_LINK_DELAY_MS="0",
                SIM_FADE_DUR_S="30", SIM_STATS_SKIP_BLOCKS="0", **chan)
     cs = load_shipped(**env)
     link, twin = carry_link(cs)

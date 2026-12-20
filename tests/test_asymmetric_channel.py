@@ -48,7 +48,7 @@ def test_env_defaults_symmetric():
 
 def test_env_per_direction_override():
     cs = load_sim(SIGMA=2000, TXGAIN=1.0, SIM_SIGMA_AB=5000, SIM_SIGMA_BA=1000,
-                  SIM_TXGAIN_A=1.5, SIM_TXGAIN_B=0.5)
+                  SIM_TXGAIN_A=1.5, SIM_TXGAIN_B=0.5, SKYW_TXGAIN_CHAIN="rig")
     assert cs.SIGMA_AB == 5000 and cs.SIGMA_BA == 1000
     assert cs.GAIN_A == 1.5 and cs.GAIN_B == 0.5
     assert cs.ASYM is True
@@ -90,7 +90,7 @@ def test_per_station_drive():
 
 def test_default_link_inherits_globals():
     """A Link built without gain/sigma inherits the module globals (regression guard)."""
-    cs = load_sim(SIGMA=3000, TXGAIN=1.2)
+    cs = load_sim(SIGMA=3000, TXGAIN=1.2, SKYW_TXGAIN_CHAIN="rig")
     link = _link(cs)
     assert link.sigma == 3000 and link.gain == 1.2
 

@@ -55,7 +55,34 @@ def launch_channel_sim(extra_env=None):
                  stdout=simlog, stderr=sp.STDOUT, preexec_fn=os.setsid)
     simlog.close()  # the child holds its own dup; the parent doesn't need it
     wait_sim_ready(p, log_path, float(env.get("SKYW_SIM_READY_S", "600") or "600"))
+    if p.poll() == SIM_REFUSED:
+        # The simulator refused its configuration by name (so far: a drive not
+        # declared for the transmit chain, channel_sim GAIN_CHAIN). Handing the
+        # dead channel back would start the stations into nothing, and the cell
+        # would read as a modem that failed to connect. Stop instead, with the
+        # line the runner quotes for an adapter's exit 3 (`FAIL:`), the
+        # simulator's own words on it. Other early exits (code 1: the older
+        # refusals, or a crash) are returned to the caller, as before.
+        print(f"SIM_CONFIG FAIL: {_refusal_text(log_path)} (simulator log: {log_path})",
+              flush=True)
+        raise SystemExit(SIM_REFUSED)
     return p
+
+
+SIM_REFUSED = 3     # channel_sim's exit code for a configuration it refuses by name
+
+
+def _refusal_text(log_path):
+    """The simulator's refusal, as one line: its last `channel_sim:` message in
+    the log (stdout and stderr both go there), else the log's last line."""
+    try:
+        with open(log_path, "rb") as f:
+            lines = [ln.strip() for ln in f.read().decode("utf-8", "replace").splitlines()]
+    except OSError:
+        return "the simulator exited with its refusal code and left no log"
+    lines = [ln for ln in lines if ln]
+    said = [ln for ln in lines if ln.startswith("channel_sim:")]
+    return " ".join((said or lines or ["the simulator said nothing"])[-1].split())
 
 
 READY_MARK = b"channel_sim: READY"

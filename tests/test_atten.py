@@ -42,7 +42,7 @@ def test_atten_leaves_txgain_and_calibration_untouched():
     # ATTEN must not be foldable into TXGAIN's role: it is a channel/path-loss property,
     # not a per-station drive property, so GAIN stays whatever TXGAIN says regardless of
     # SIM_ATTEN_DB (equal-PEP fairness -- every modem takes the same channel dB).
-    cs = load_sim(TXGAIN="1.6948", SIM_ATTEN_DB="12")
+    cs = load_sim(TXGAIN="1.6948", SKYW_TXGAIN_CHAIN="rig", SIM_ATTEN_DB="12")
     assert cs.GAIN == 1.6948 and cs.ATTEN_DB == 12.0
 
 

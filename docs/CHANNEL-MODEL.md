@@ -668,6 +668,14 @@ only `legacy` rows: `rig` rows need a new file). And it checks the gain files
 of the chains the cells run, not of the shell's own chain, so a spec whose
 cells are all FM cells or all name `legacy` needs no `rig` calibration.
 
+A launcher that is not the runner gets one check from the simulator itself: a
+station drive other than 1.0 on a chain other than `legacy` must be declared for
+that chain (`SKYW_TXGAIN_CHAIN`), or the simulator exits with code 3 before it
+opens any audio. A driver written before RIG_GEN 9 that exports the legacy
+calibration as `TXGAIN` therefore stops on a RIG_GEN 9 tree until it names
+`SIM_TX_CHAIN=legacy` or carries a `rig` calibration. `docs/EQUAL-PEP.md` has
+the rule and its limits.
+
 The legacy order is wrong in two ways that matter whenever a waveform is
 driven into the PA:
 

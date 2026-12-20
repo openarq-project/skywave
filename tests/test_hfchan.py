@@ -452,7 +452,8 @@ def test_profile_loop_with_an_override_matches_the_simulator(tmp_path, profile, 
          "--sigma", "0", "--ssbfilt", "0", "--quiet", *args)
     got = np.fromfile(outp, dtype="<i2").astype(np.float64)
     cs = load_shipped(SIM_PROFILE=str(prof), SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
-                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SKYW_TXGAIN_CHAIN="rig",
+                      SIM_RX_PAD_DB="0",
                       SIM_LINK_DELAY_MS="0", **sim_env)
     link = tx_only_link(cs)
     assert link.pa.alc is not None
@@ -559,7 +560,8 @@ def test_rig_chain_matches_the_simulators(tmp_path, extra_env, extra_args):
          "--sigma", "0", "--ssbfilt", "0", "--quiet", *extra_args)
     got = np.fromfile(outp, dtype="<i2").astype(np.float64)
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
-                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SKYW_TXGAIN_CHAIN="rig",
+                      SIM_RX_PAD_DB="0",
                       SIM_LINK_DELAY_MS="0", **extra_env)
     want = drive(tx_only_link(cs), cs, x)
     assert np.max(np.abs(got)) > 8000
@@ -588,7 +590,8 @@ def test_rig_typed_over_a_chainless_profile_takes_the_profiles_alc_and_filter(tm
     env = channel_profile.to_sim_env(channel_profile.load_profile(str(prof)))
     assert env["SIM_RIG_BPF"] == "default" and env["SIM_ALC_OVERSHOOT_DB"] == "3"
     cs = load_shipped(SIM_TX_CHAIN="rig", SIM_FS="8000", SIM_NCH="1", SIM_PA_P="2",
-                      SIM_PA_VSAT="16000", TXGAIN="2.0", SIM_RX_PAD_DB="0",
+                      SIM_PA_VSAT="16000", TXGAIN="2.0", SKYW_TXGAIN_CHAIN="rig",
+                      SIM_RX_PAD_DB="0",
                       SIM_LINK_DELAY_MS="0", **env)
     want = drive(tx_only_link(cs), cs, x)
     assert np.max(np.abs(got)) > 8000

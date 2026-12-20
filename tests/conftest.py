@@ -79,7 +79,8 @@ def _host_and_env_isolation(monkeypatch):
 
 
 # every env key channel_sim reads (keep in sync with its header block)
-_SIM_ENV = ("SIGMA", "TXGAIN", "SEED", "NP_STATS", "SIM_TXDUMP", "SIM_KEYLOG")
+_SIM_ENV = ("SIGMA", "TXGAIN", "SKYW_TXGAIN_CHAIN", "SEED", "NP_STATS", "SIM_TXDUMP",
+            "SIM_KEYLOG")
 # physics/stage tests default to the RX pad OFF so each stage's output
 # is verified in isolation (the pad is a uniform final scaling with its own
 # dedicated tests in test_rx_pad.py). A test wanting the pad in-loop sets

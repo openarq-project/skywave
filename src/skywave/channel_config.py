@@ -41,6 +41,7 @@ class ChannelConfig:
     # ---- levels / basics ----
     nch: int = 2                    # SIM_NCH        cable channel count
     gain: float = 1.0               # TXGAIN         TX audio drive (both stations)
+    gain_chain: str = ""            # SKYW_TXGAIN_CHAIN  the chain the drives are for
     sigma: float = 0.0              # SIGMA          noise std, int16 LSBs (both dirs)
     seed: int = 1234                # SEED
     block: int = 1024               # SIM_BLOCK      frames per channel per block
@@ -114,6 +115,7 @@ class ChannelConfig:
     # field -> the SIM_* env var it maps to (used by to_env and the drift-guard test).
     ENV = {
         "nch": "SIM_NCH", "gain": "TXGAIN", "sigma": "SIGMA", "seed": "SEED",
+        "gain_chain": "SKYW_TXGAIN_CHAIN",
         "block": "SIM_BLOCK", "pa_p": "SIM_PA_P", "pa_vsat": "SIM_PA_VSAT",
         "tx_chain": "SIM_TX_CHAIN",
         "alc_db": "SIM_ALC_OVERSHOOT_DB", "alc_preset": "SIM_ALC_PRESET",
@@ -178,6 +180,7 @@ class ChannelConfig:
         gain = f("TXGAIN", 1.0)
         return cls(
             nch=i("SIM_NCH", 2), gain=gain, sigma=sigma, seed=seed,
+            gain_chain=s("SKYW_TXGAIN_CHAIN").lower(),
             block=i("SIM_BLOCK", 1024),
             pa_p=f("SIM_PA_P", 0), pa_vsat=f("SIM_PA_VSAT", 32767),
             # the one rule (skywave.txchain): the named chain, else rig, else legacy

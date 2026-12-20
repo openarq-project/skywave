@@ -28,11 +28,11 @@ from test_tx_chain_order import digest_lockstep, digest_process, load_shipped
 
 # name -> (env, driver)
 SSB = {
-    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7"}, "process"),
-    "alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_ALC_OVERSHOOT_DB": "3",
+    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig"}, "process"),
+    "alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig", "SIM_ALC_OVERSHOOT_DB": "3",
                       "SIM_HALF_DUPLEX": "1", "SIM_WATTERSON": "poor",
                       "SIM_FADE_DUR_S": "30"}, "process"),
-    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_HALF_DUPLEX": "1",
+    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig", "SIM_HALF_DUPLEX": "1",
                       "SIM_PTT": "1", "SIM_ALC_OVERSHOOT_DB": "3"}, "lockstep"),
 }
 # recorded on 0132b93 with SIM_TX_CHAIN=rig
@@ -177,7 +177,7 @@ def test_stats_name_the_chain_that_ran(tmp_path):
     from skywave import sweep_runner
     for env, want in (({}, "rig"), ({"SIM_FM_PORT": "data9600"}, "legacy"),
                       ({"SIM_TX_CHAIN": "legacy"}, "legacy")):
-        cs = load_shipped(SIGMA="300", TXGAIN="1.7", **env)
+        cs = load_shipped(SIGMA="300", TXGAIN="1.7", SKYW_TXGAIN_CHAIN="rig", **env)
         from test_tx_chain_order import built_pair
         ab, _ba, _ptt = built_pair(cs)
         ab.stats_path = str(tmp_path / "s.json")

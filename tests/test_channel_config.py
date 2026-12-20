@@ -18,7 +18,7 @@ from skywave.channel_config import ChannelConfig
 
 # ChannelConfig field -> the channel_sim module global it must equal.
 FIELD_TO_GLOBAL = {
-    "nch": "NCH", "gain": "GAIN", "sigma": "SIGMA", "seed": "SEED", "block": "BLOCK",
+    "nch": "NCH", "gain": "GAIN", "gain_chain": "GAIN_CHAIN", "sigma": "SIGMA", "seed": "SEED", "block": "BLOCK",
     "pa_p": "PA_P", "pa_vsat": "PA_VSAT", "alc_db": "ALC_DB", "alc_preset": "ALC_PRESET",
     "tx_chain": "TX_CHAIN", "alc_loop": "ALC_LOOP",
     "alc_loop_drive_db": "ALC_LOOP_DRIVE_DB", "alc_loop_level_db": "ALC_LOOP_LEVEL_DB",
@@ -35,7 +35,7 @@ FIELD_TO_GLOBAL = {
 }
 
 RICH = {
-    "SIM_NCH": "1", "TXGAIN": "1.3", "SIGMA": "1500", "SEED": "99", "SIM_BLOCK": "512",
+    "SIM_NCH": "1", "TXGAIN": "1.3", "SKYW_TXGAIN_CHAIN": "rig", "SIGMA": "1500", "SEED": "99", "SIM_BLOCK": "512",
     # NB: alc_preset stays "off" here on purpose — a non-off preset OVERRIDES ALC_DB in
     # channel_sim (runtime resolution), which ChannelConfig keeps raw; that path is
     # checked separately in test_alc_preset_is_raw_parse.
@@ -60,7 +60,8 @@ RICH = {
 # differs from the unset default (channel_sim: SIM_LINK_DELAY_MS unset -> 3, ="" -> 0).
 EMPTY_FALLBACK = {"SIM_LINK_DELAY_MS": "", "SIM_TR_KEY_MS": "", "SIM_TR_UNKEY_MS": "",
                   "SIM_SIGMA_AB": "", "SIM_SIGMA_BA": "", "SIM_TXGAIN_A": "",
-                  "SIM_TXGAIN_B": "", "SIGMA": "800", "TXGAIN": "1.2"}
+                  "SIM_TXGAIN_B": "", "SIGMA": "800", "TXGAIN": "1.2",
+                  "SKYW_TXGAIN_CHAIN": "rig"}
 
 
 @pytest.fixture(autouse=True)

@@ -1583,6 +1583,13 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     elif gain_chain != "legacy":
         require_txgain_or_die(modem, env)          # a pinned gain must name its chain
     _require_station_gains_declared(gain_chain, env)   # and so must a per-station one
+    # The simulator makes the same demand of whoever starts it (channel_sim,
+    # GAIN_CHAIN): a drive on a non-legacy chain must be declared for it. Every
+    # drive this cell carries has passed the checks above for `gain_chain`, so
+    # the runner says so to the simulator, which inherits this environment
+    # through the adapter. Legacy needs no declaration and gets none.
+    if gain_chain != "legacy":
+        env["SKYW_TXGAIN_CHAIN"] = gain_chain
     # Optional cell label, folded into the log/npstats basename: two cells that differ
     # only by `env` (e.g. moderate s4000 with and without T/R jitter) would otherwise
     # write the SAME files and silently clobber each other's logs and stats.

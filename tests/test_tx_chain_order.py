@@ -108,16 +108,18 @@ def digest_lockstep(cs, nblocks=48, seed=20261214):
 # name -> (env, driver, digest recorded at 506047d)
 LEGACY_PINS = {
     # shipped defaults: full duplex, hard clip at the rail, data rig filter ON
-    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7"}, "process",
+    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig"}, "process",
                 "443fff3a2de483b7c92b0ea9b75dfc9c87797bee9753624a77d401e66721cc5e"),
     # Rapp PA + ALC overshoot + VOX half-duplex + a fade, rig filter ON
-    "rapp_alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_PA_P": "2",
+    "rapp_alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig",
+                           "SIM_PA_P": "2",
                            "SIM_PA_VSAT": "20000", "SIM_ALC_OVERSHOOT_DB": "3",
                            "SIM_HALF_DUPLEX": "1", "SIM_WATTERSON": "poor",
                            "SIM_FADE_DUR_S": "30"}, "process",
                           "87121d785b331b2cca8c0f223737c525b1e95a81cad935de995a105fc9a23034"),
     # the lockstep call order, PTT keying, T/R latencies at their defaults
-    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_HALF_DUPLEX": "1",
+    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig",
+                      "SIM_HALF_DUPLEX": "1",
                       "SIM_PTT": "1", "SIM_ALC_OVERSHOOT_DB": "3"}, "lockstep",
                      "650cee47bd5bf4fa45a4d65ad272273c7e7567fedf63cece122435544f2b6396"),
 }
@@ -188,7 +190,7 @@ def test_rig_chain_is_filter_then_envelope_pa():
     envelope must stay at or under VSAT, and the reported peak must be that RF
     envelope."""
     vsat, gain = 16000.0, 2.0
-    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain,
+    cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, TXGAIN=gain,
                       SIM_RX_PAD_DB="0", SIM_LINK_DELAY_MS="0", SIM_STATS_SKIP_BLOCKS="0")
     link = tx_only_link(cs)
     x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
@@ -211,8 +213,8 @@ def test_legacy_chain_emits_more_than_the_peak_it_reports():
     filter regrows the peaks, so the emitted envelope exceeds the clip level while
     the TX stats (taken before the filter) still report the clip level. This is the
     defect: the equal-PEP calibration point is not what leaves the rig."""
-    cs = load_shipped(TXGAIN="4.0", SIM_RX_PAD_DB="-12", SIM_LINK_DELAY_MS="0",
-                      SIM_STATS_SKIP_BLOCKS="0")
+    cs = load_shipped(SIM_TX_CHAIN="legacy", TXGAIN="4.0", SIM_RX_PAD_DB="-12",
+                      SIM_LINK_DELAY_MS="0", SIM_STATS_SKIP_BLOCKS="0")
     link = tx_only_link(cs)
     x = np.round(band_noise(cs.FS, 100, 3400, 4.0, seed=7, rms=4000.0))
     x = x[:len(x) // cs.BLOCK * cs.BLOCK]
@@ -247,7 +249,7 @@ def test_rig_carries_the_signal_past_the_tx_rail():
     legacy int16 clip in tx_shape would put back the sample clipping this chain
     removes. The RX pad brings it under the output rail, as it does a fade-up."""
     gain = 4.0
-    cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_LINK_DELAY_MS="0",
+    cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_LINK_DELAY_MS="0",
                       SIM_STATS_SKIP_BLOCKS="0")
     assert cs.PA_VSAT == 32767.0 and cs.RX_PAD_DB == -12.0
     link = tx_only_link(cs)
@@ -268,7 +270,7 @@ def test_rig_carries_the_signal_past_the_tx_rail():
 def test_rig_stats_report_the_rf_envelope_and_name_the_chain(tmp_path):
     stats = str(tmp_path / "np")
     vsat = 16000.0
-    cs = load_shipped(SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, SIM_PA_P="2", TXGAIN="2.0",
+    cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", SIM_PA_VSAT=vsat, SIM_PA_P="2", TXGAIN="2.0",
                       SIM_STATS_SKIP_BLOCKS="0", SIM_NCH="2")
     link = tx_only_link(cs, stats_path=stats)
     x = np.round(band_noise(cs.FS, 300, 2700, 1.0, seed=7, rms=4000.0))
@@ -298,7 +300,7 @@ def test_legacy_stats_carry_no_rig_keys(tmp_path):
 
 def test_rig_txdump_is_clipped_not_wrapped(tmp_path):
     dump = str(tmp_path / "tx")
-    cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN="4.0", SIM_TXDUMP=dump, SIM_NCH="1")
+    cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", TXGAIN="4.0", SIM_TXDUMP=dump, SIM_NCH="1")
     link = tx_only_link(cs)
     x = np.round(band_noise(cs.FS, 100, 3400, 2.0, seed=7, rms=4000.0))
     x = x[:len(x) // cs.BLOCK * cs.BLOCK]
@@ -573,7 +575,7 @@ def test_rig_calibration_reads_the_drive_at_the_pa_input(tmp_path):
 
     def measure(gain, vsat="32767"):
         stats = str(tmp_path / f"np_{gain}_{vsat}")
-        cs = load_shipped(SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_PA_VSAT=vsat,
+        cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", TXGAIN=gain, SIM_PA_VSAT=vsat,
                           SIM_STATS_SKIP_BLOCKS="0")
         link = tx_only_link(cs, stats_path=stats)
         drive(link, cs, x)
@@ -715,7 +717,7 @@ def test_rig_on_two_threads_is_the_same_signal_as_on_one(name):
     two directions share nothing they should: each direction's output must be bit
     for bit what that direction gives when it runs alone. A PA, loop, fade or
     filter state shared between the directions would show here."""
-    env = dict(SIM_TX_CHAIN="rig", SIGMA="700", TXGAIN="1.3", SIM_PA="rapp",
+    env = dict(SIM_TX_CHAIN="rig", SIGMA="700", TXGAIN="1.3", SKYW_TXGAIN_CHAIN="rig", SIM_PA="rapp",
                SIM_PA_VSAT="24000", **RIG_THREADED[name])
     n = 60
     cs = load_shipped(**env)
@@ -742,7 +744,7 @@ def test_rig_half_duplex_runs_on_two_threads(tmp_path):
     delivery gate reads the other direction's key state, so the output is not
     one fixed signal, but both directions must run to the end, deliver signal
     in each direction and write statistics that name the chain."""
-    cs = load_shipped(SIM_TX_CHAIN="rig", SIGMA="300", TXGAIN="1.3",
+    cs = load_shipped(SKYW_TXGAIN_CHAIN="rig", SIM_TX_CHAIN="rig", SIGMA="300", TXGAIN="1.3",
                       SIM_HALF_DUPLEX="1", SIM_PTT="0", SIM_ALC_LOOP="modern",
                       NP_STATS=str(tmp_path / "np"))
     n = 76

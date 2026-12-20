@@ -37,7 +37,8 @@ from skywave import channel_sim as _cs
 
 # env keys channel_sim reads that are NOT SIM_*-prefixed (cleared on (re)configure so a
 # stale value can't leak into the reloaded module) -- mirrors the harness reload contract.
-_PASSTHROUGH = ("SIGMA", "TXGAIN", "SEED", "NP_STATS", "SIM_TXDUMP", "SIM_KEYLOG")
+_PASSTHROUGH = ("SIGMA", "TXGAIN", "SKYW_TXGAIN_CHAIN", "SEED", "NP_STATS", "SIM_TXDUMP",
+                "SIM_KEYLOG")
 
 
 class ChannelConfigError(Exception):

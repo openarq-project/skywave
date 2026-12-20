@@ -133,6 +133,41 @@ legacy cell (a drive a cell sets in its own `env` is that cell's). The row's
 `txgain` column still shows the calibration file's gain, not a
 per-station override.
 
+**The simulator makes the same demand, of whoever starts it.** Not every
+launcher is the runner: a driver that calls `bench_pipes.launch_channel_sim`
+itself, or spawns the simulator its own way, never meets the checks above. So
+`channel_sim` refuses too. On a chain other than `legacy`, a station drive other
+than 1.0 (`TXGAIN`, `SIM_TXGAIN_A`, `SIM_TXGAIN_B`, or a profile's `[tx] drive` /
+`[reverse] drive`) needs `SKYW_TXGAIN_CHAIN=<that chain>` in the simulator's
+environment (`skywave-channel --skyw-txgain-chain rig`, or
+`ChannelConfig(gain_chain="rig")`). Without it the simulator prints why and exits
+with code 3 before it opens any audio. What this covers and what it does not:
+
+- A driver that reads `results/<modem>_txgain.txt` and exports it as `TXGAIN`
+  stops, because under the default chain that number is a legacy calibration.
+  To keep such a driver on the instrument it was written for, give it
+  `SIM_TX_CHAIN=legacy`; to run it on `rig`, calibrate `rig` and declare it.
+- A drive of exactly 1.0 needs no declaration. It is what a bare simulator and
+  the calibration itself use, and it claims no calibration. A driver that
+  exports no gain at all therefore still runs, uncalibrated, on the default
+  chain: the simulator cannot tell that from a deliberate unity drive. The
+  row's `tx_chain` and `rig_gen` are what record it.
+- `legacy` takes any drive with no declaration, as it always did, and ignores
+  a declaration made for another chain. The simulator's rule is one-way; the
+  runner's is two-way because the runner sees a whole spec.
+- The runner declares for the cells whose drive it validated (it puts
+  `SKYW_TXGAIN_CHAIN` in a rig cell's environment), so a run through
+  `skywave-sweep` never meets this refusal unless the runner and the simulator
+  disagree about the chain, which is a fault worth stopping on.
+- `bench_pipes.launch_channel_sim` turns that exit into a stop of its caller:
+  it prints `SIM_CONFIG FAIL:` with the simulator's message and exits 3, where
+  it used to return the dead channel and let the stations fail to connect. An
+  adapter started by the runner therefore stops the run with no row, like any
+  other configuration refusal. A driver with its own spawn finds the message in
+  the simulator's log.
+- `hfchan` has no drive setting (it processes the file at the level it has), so
+  it has nothing to declare.
+
 A `rig` calibration is also specific to the settings that shape the signal ahead
 of the PA: the TX filter (`SIM_RIG_BPF`, `SIM_RIG_ORDER`, a custom band) and the
 ALC. Under `legacy` the peak was taken before the filter, so those did not matter;

@@ -56,7 +56,9 @@ input surface (grow *that*, not ad-hoc `os.environ.get` calls in adapter code).
 **Required** (abstract): `start_stations`, `wait_ready`, `link_connect`, `transfer`.
 
 **Optional** (sensible defaults): `preclean_patterns` (→ `[]`), `launch_channel` (→ shared
-`bench_pipes.launch_channel_sim`; override to no-op for VARA-style persistent channels),
+`bench_pipes.launch_channel_sim`; override to no-op for VARA-style persistent channels;
+it exits 3 with a `SIM_CONFIG FAIL:` line if the simulator refuses its configuration
+with code 3, e.g. a drive not declared for the transmit chain, see EQUAL-PEP.md),
 `teardown_stations` (→ SIGTERM every launched station), `scan_telemetry` (→ pull
 bitrate/SN into `self.modes`/`self.snrs`), `make_payload` (→ seeded incompressible).
 

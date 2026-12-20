@@ -178,11 +178,14 @@ with code 3 before it opens any audio. What this covers and what it does not:
 - A drive that comes from a `SIM_PROFILE` is named as the profile's in the
   message. Declare it, or switch it off with an empty value for the variable
   (`TXGAIN=`, `SIM_TXGAIN_B=`), or edit the profile.
-- `hfchan` is NOT covered. Its `--gain`, and a profile's `[tx] drive` (which
-  `hfchan --profile` reads as `--gain`), go through its `rig` chain with no
-  declaration asked. `hfchan` is given one file and a gain typed for that file,
-  and no campaign path feeds it a calibration file's number; but the same
-  profile that the simulator refuses runs in `hfchan`.
+- `hfchan` checks the profile route only. A profile's `[tx] drive` (which
+  `hfchan --profile` reads as its `--gain`) other than 1 runs on the `rig` chain
+  only with `--drive-chain rig`; without it `hfchan` exits with a message
+  naming the ways out, so a profile the simulator refuses is refused there too.
+  A `--gain` typed on the command line is NOT checked, on either chain:
+  `hfchan` is a drop-in for codec2's `ch`, `--gain` is `ch`'s own flag, and a
+  typed gain is a choice made for that one file (no campaign path feeds it a
+  calibration file's number). Typing `--gain` also replaces a profile's drive.
 
 A `rig` calibration is also specific to the settings that shape the signal ahead
 of the PA: the TX filter (`SIM_RIG_BPF`, `SIM_RIG_ORDER`, a custom band) and the

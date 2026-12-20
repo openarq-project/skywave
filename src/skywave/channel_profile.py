@@ -24,7 +24,10 @@ Schema (all keys optional; unset -> the consumer's own default):
     [noise]    sigma (per-sample int16 noise std; SNR depends on the consumer's Fs)
                env (quiet|rural|residential|city, P.372)  ·  band_mhz  ·  impulsive_vd_db
     [offset]   freq_hz  ·  clock_ppm
-    [tx]       drive (== TXGAIN)  ·  pa_rapp_p  ·  alc_db
+    [tx]       drive (== TXGAIN; on the rig chain a drive other than 1 must be
+               declared for that chain by whoever loads the profile:
+               SKYW_TXGAIN_CHAIN=rig for channel_sim, --drive-chain rig for hfchan)
+               ·  pa_rapp_p  ·  alc_db
                alc_loop (ideal|modern|legacy: the ALC levelling loop, rig chain only)
                ·  alc_loop_drive_db  ·  alc_loop_level_db  ·  alc_loop_release_ms
                chain (rig: TX filter -> ALC -> envelope PA, the order of a real SSB

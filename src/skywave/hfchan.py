@@ -24,7 +24,11 @@ ahead of the channel. Compared with `--tx-chain legacy`, the default
     signal with energy outside it reads a lower SNR3k at the same `--No`;
   * applies --clip and --pa-rapp to the RF envelope, and refuses a ceiling above
     full scale (32767), which `ch` and the legacy chain accept;
-  * applies a profile's `rig_bpf` as the transmit filter.
+  * applies a profile's `rig_bpf` as the transmit filter;
+  * refuses a profile's `[tx] drive` other than 1 unless `--drive-chain rig` says
+    the number was chosen for this chain (channel_sim refuses the same profile
+    without its own declaration). A `--gain` typed on the command line is taken
+    as it is, on either chain.
 Name `--tx-chain legacy` to use hfchan as a drop-in `ch`, to compare its output
 sample for sample with its input, or to reproduce output from before RIG_GEN 9.
   * I/O contract:  hfchan IN OUT [opts]   ('-' = stdin/stdout; default both '-')
@@ -253,6 +257,10 @@ def build_parser():
     p.add_argument("--freq", "--foff", type=float, default=0.0, dest="freq",
                    help="carrier frequency offset Hz")
     p.add_argument("--gain", type=float, default=1.0, help="linear input gain")
+    p.add_argument("--drive-chain", default=None, choices=("legacy", "rig"),
+                   help="the transmit chain a --profile's [tx] drive was chosen for. "
+                        "A profile's drive other than 1 runs on the rig chain only "
+                        "with --drive-chain rig; a --gain typed here needs nothing")
     p.add_argument("--clip", type=float, default=32767.0,
                    help="clip level: the RF envelope ceiling under --tx-chain rig "
                         "(at most 32767), an analytic-magnitude clip under legacy")
@@ -358,6 +366,29 @@ def main(argv=None):
 
     def typed(flag, shortest):                 # argparse accepts unique abbreviations
         return any(len(k) >= len(shortest) and flag.startswith(k) for k in given)
+    # A PROFILE's drive on the rig chain must be declared for it. A profile is
+    # shared with channel_sim, where `[tx] drive` is TXGAIN: a stored number,
+    # chosen for one chain (legacy takes a sample peak before the TX filter,
+    # rig the RF envelope peak after it), and the simulator refuses it on a
+    # chain it is not declared for. The same profile must not then run here
+    # unsaid. Only the profile's drive is asked: a --gain typed on the command
+    # line is ch's own flag and a choice made for this file, and is taken as it
+    # is (it also replaces the profile's drive, as any flag replaces a default).
+    # One-way, like the simulator's rule: legacy takes any drive.
+    if (a.tx_chain == "rig" and "gain" in from_profile and not typed("--gain", "--g")
+            and float(from_profile["gain"]) != 1.0 and a.drive_chain != "rig"):
+        named = typed("--tx-chain", "--tx-c") or bool(from_profile.get("tx_chain"))
+        sys.exit(
+            f"hfchan: the profile's [tx] drive = {from_profile['gain']:g} is a "
+            f"transmit drive, and this run uses the rig transmit chain"
+            + ("" if named else " (no chain was named, and rig is the default since "
+                                "RIG_GEN 9)")
+            + ". A stored drive is valid only for the chain it was chosen for. If it "
+              "was chosen for rig, add --drive-chain rig; if it was chosen for the "
+              "legacy chain, run --tx-chain legacy; or give --gain yourself (a typed "
+              "gain is taken as it is)."
+            + (" (--drive-chain legacy declares it for another chain.)"
+               if a.drive_chain else ""))
     # The ALC loop, one field at a time, as channel_sim takes it (a profile is
     # applied there with setdefault per knob): the name is --tx-alc-loop's, else
     # the profile's; each number is the flag's if the flag gives it, else the

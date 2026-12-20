@@ -61,8 +61,8 @@ def launch_channel_sim(extra_env=None):
         # dead channel back would start the stations into nothing, and the cell
         # would read as a modem that failed to connect. Stop instead, with the
         # line the runner quotes for an adapter's exit 3 (`FAIL:`), the
-        # simulator's own words on it. Other early exits (code 1: the older
-        # refusals, or a crash) are returned to the caller, as before.
+        # simulator's own words on it. Other early exits (codes 1 and 2: the
+        # older refusals, or a crash) are returned to the caller, as before.
         print(f"SIM_CONFIG FAIL: {_refusal_text(log_path)} (simulator log: {log_path})",
               flush=True)
         raise SystemExit(SIM_REFUSED)

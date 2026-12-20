@@ -136,6 +136,10 @@ if __name__ == "__main__" and len(sys.argv) > 1:
 # from a declarative channel_profile BEFORE the reads below. setdefault semantics: any
 # SIM_* already in the environment (campaign/operator) OVERRIDES the profile (explicit env wins).
 from skywave import channel_profile as _channel_profile
+# which drives the CALLER set, before a profile adds its own with setdefault: the
+# drive refusal below names a profile's drive as the profile's
+_DRIVES_SET_BY_CALLER = {_k for _k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B")
+                         if _k in os.environ}
 _PROFILE_NAME = _channel_profile.apply_to_environ()
 # SIM_TRANSPORT_PROFILE=<file.toml|.json> pre-populates the transport
 # knobs (SIM_TRANSPORT/SIM_SOCK_*/SIM_CLOCK) from a declarative transport_profile BEFORE
@@ -174,19 +178,9 @@ ATTEN_DB = float(os.environ.get("SIM_ATTEN_DB", "0.0").strip() or "0.0")
 ATTEN = 10.0 ** (-ATTEN_DB / 20.0)
 
 
-def parse_atten_schedule(text):
-    """`"<db>:<seconds>,..."` -> [(db, seconds), ...]; the last entry's seconds may be
-    0 (= hold). Raises ValueError on a malformed token so the caller can exit 2 with
-    the offending text (a silent default would make a wrongness arm quietly static)."""
-    segs = []
-    for tok in text.split(","):
-        db, _, secs = tok.strip().partition(":")
-        if not db.strip():
-            raise ValueError(f"empty segment in SIM_ATTEN_SCHEDULE {text!r}")
-        segs.append((float(db), float(secs) if secs.strip() else 0.0))
-    if any(sec < 0 for _, sec in segs):
-        raise ValueError(f"negative segment length in SIM_ATTEN_SCHEDULE {text!r}")
-    return segs
+# The parser lives in its own module so sweep_runner can use it without importing
+# this one (which reads, and can refuse, the importing process's environment).
+from skywave.atten_schedule import parse_atten_schedule  # noqa: E402,F401
 
 
 _atten_sched = os.environ.get("SIM_ATTEN_SCHEDULE", "").strip()
@@ -804,9 +798,17 @@ ASYM = (SIGMA_AB != SIGMA_BA) or (GAIN_A != GAIN_B)
 GAIN_CHAIN = os.environ.get("SKYW_TXGAIN_CHAIN", "").strip().lower()
 if (TX_CHAIN != "legacy" and GAIN_CHAIN != TX_CHAIN and (GAIN_A != 1.0 or GAIN_B != 1.0)
         and FM_PORT == "off" and not COMPLIANCE):
-    _drives = [f"{_k}={os.environ[_k].strip()}"
-               for _k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B")
-               if os.environ.get(_k, "").strip() and float(os.environ[_k]) != 1.0]
+    _prof = os.environ.get("SIM_PROFILE", "").strip()
+    _from_profile = {"TXGAIN": "[tx] drive", "SIM_TXGAIN_B": "[reverse] drive"}
+    _drives, _in_profile = [], False
+    for _k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B"):
+        if not os.environ.get(_k, "").strip() or float(os.environ[_k]) == 1.0:
+            continue
+        _d = f"{_k}={os.environ[_k].strip()}"
+        if _k not in _DRIVES_SET_BY_CALLER and _prof and _k in _from_profile:
+            _d += f" (the `{_from_profile[_k]}` of SIM_PROFILE={_prof})"
+            _in_profile = True
+        _drives.append(_d)
     print(f"channel_sim: {' and '.join(_drives)} "
           f"{'sets' if len(_drives) == 1 else 'set'} a transmit drive, and this run "
           f"uses the {TX_CHAIN} transmit chain{_RIG_BY_DEFAULT}. A drive is an "
@@ -814,7 +816,10 @@ if (TX_CHAIN != "legacy" and GAIN_CHAIN != TX_CHAIN and (GAIN_A != 1.0 or GAIN_B
           f"from results/<modem>_txgain.txt is a legacy calibration. If this drive "
           f"was chosen for {TX_CHAIN} (from results/<modem>_txgain.{TX_CHAIN}.txt, "
           f"or on purpose), set SKYW_TXGAIN_CHAIN={TX_CHAIN}; if it was calibrated "
-          f"for the legacy chain, run with SIM_TX_CHAIN=legacy, or unset the drive."
+          f"for the legacy chain, run with SIM_TX_CHAIN=legacy, or take the drive "
+          f"out"
+          + (" (an empty value for the variable switches a profile's drive off)"
+             if _in_profile else "") + "."
           + (f" (SKYW_TXGAIN_CHAIN={GAIN_CHAIN} declares it for another chain.)"
              if GAIN_CHAIN else ""),
           file=sys.stderr, flush=True)

@@ -155,18 +155,31 @@ with code 3 before it opens any audio. What this covers and what it does not:
 - `legacy` takes any drive with no declaration, as it always did, and ignores
   a declaration made for another chain. The simulator's rule is one-way; the
   runner's is two-way because the runner sees a whole spec.
-- The runner declares for the cells whose drive it validated (it puts
-  `SKYW_TXGAIN_CHAIN` in a rig cell's environment), so a run through
-  `skywave-sweep` never meets this refusal unless the runner and the simulator
-  disagree about the chain, which is a fault worth stopping on.
+- The runner declares for the cells whose drive it validated: it puts
+  `SKYW_TXGAIN_CHAIN` in a rig cell's environment, and takes any declaration
+  out of a legacy cell's. A run through `skywave-sweep` then meets this refusal
+  in two cases only, both worth stopping on. One: the runner and the simulator
+  disagree about the chain (an adapter's own environment made the simulator
+  run `rig` for a cell the runner drove with the legacy gain). Two: an adapter
+  registry entry sets a drive in its `extra_env`, which is applied after the
+  runner's checks; the runner does not vouch for that number, so the entry
+  must carry `SKYW_TXGAIN_CHAIN` beside it. The runner never loads the
+  simulator module into its own process, so its shell is not judged by this
+  rule: a pinned `TXGAIN` with every cell on `legacy` runs as before.
 - `bench_pipes.launch_channel_sim` turns that exit into a stop of its caller:
   it prints `SIM_CONFIG FAIL:` with the simulator's message and exits 3, where
   it used to return the dead channel and let the stations fail to connect. An
   adapter started by the runner therefore stops the run with no row, like any
   other configuration refusal. A driver with its own spawn finds the message in
   the simulator's log.
-- `hfchan` has no drive setting (it processes the file at the level it has), so
-  it has nothing to declare.
+- A drive that comes from a `SIM_PROFILE` is named as the profile's in the
+  message. Declare it, or switch it off with an empty value for the variable
+  (`TXGAIN=`, `SIM_TXGAIN_B=`), or edit the profile.
+- `hfchan` is NOT covered. Its `--gain`, and a profile's `[tx] drive` (which
+  `hfchan --profile` reads as `--gain`), go through its `rig` chain with no
+  declaration asked. `hfchan` is given one file and a gain typed for that file,
+  and no campaign path feeds it a calibration file's number; but the same
+  profile that the simulator refuses runs in `hfchan`.
 
 A `rig` calibration is also specific to the settings that shape the signal ahead
 of the PA: the TX filter (`SIM_RIG_BPF`, `SIM_RIG_ORDER`, a custom band) and the

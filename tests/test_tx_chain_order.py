@@ -108,18 +108,16 @@ def digest_lockstep(cs, nblocks=48, seed=20261214):
 # name -> (env, driver, digest recorded at 506047d)
 LEGACY_PINS = {
     # shipped defaults: full duplex, hard clip at the rail, data rig filter ON
-    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig"}, "process",
+    "shipped": ({"SIGMA": "300", "TXGAIN": "1.7"}, "process",
                 "443fff3a2de483b7c92b0ea9b75dfc9c87797bee9753624a77d401e66721cc5e"),
     # Rapp PA + ALC overshoot + VOX half-duplex + a fade, rig filter ON
-    "rapp_alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig",
-                           "SIM_PA_P": "2",
+    "rapp_alc_vox_fade": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_PA_P": "2",
                            "SIM_PA_VSAT": "20000", "SIM_ALC_OVERSHOOT_DB": "3",
                            "SIM_HALF_DUPLEX": "1", "SIM_WATTERSON": "poor",
                            "SIM_FADE_DUR_S": "30"}, "process",
                           "87121d785b331b2cca8c0f223737c525b1e95a81cad935de995a105fc9a23034"),
     # the lockstep call order, PTT keying, T/R latencies at their defaults
-    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SKYW_TXGAIN_CHAIN": "rig",
-                      "SIM_HALF_DUPLEX": "1",
+    "lockstep_ptt": ({"SIGMA": "300", "TXGAIN": "1.7", "SIM_HALF_DUPLEX": "1",
                       "SIM_PTT": "1", "SIM_ALC_OVERSHOOT_DB": "3"}, "lockstep",
                      "650cee47bd5bf4fa45a4d65ad272273c7e7567fedf63cece122435544f2b6396"),
 }
@@ -536,7 +534,7 @@ def test_rig_vox_keys_on_the_pa_output():
 
 
 def test_rig_runs_in_the_lockstep_order_and_repeats():
-    env = dict(LEGACY_PINS["lockstep_ptt"][0], **RIG)
+    env = dict(LEGACY_PINS["lockstep_ptt"][0], SKYW_TXGAIN_CHAIN="rig", **RIG)
     d1, ab, ba = digest_lockstep(load_shipped(**env))
     d2, _, _ = digest_lockstep(load_shipped(**env))
     assert d1 == d2 and d1 != LEGACY_PINS["lockstep_ptt"][2]

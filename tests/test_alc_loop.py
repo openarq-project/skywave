@@ -577,7 +577,8 @@ def test_stats_report_the_loop_and_only_when_it_runs(tmp_path):
 
 
 def test_loop_runs_in_the_lockstep_order_and_repeats():
-    env = dict(LEGACY_PINS["lockstep_ptt"][0], SIM_TX_CHAIN="rig", SIM_ALC_LOOP="legacy")
+    env = dict(LEGACY_PINS["lockstep_ptt"][0], SIM_TX_CHAIN="rig", SKYW_TXGAIN_CHAIN="rig",
+               SIM_ALC_LOOP="legacy")
     del env["SIM_ALC_OVERSHOOT_DB"]            # the loop carries its own onset
     d1, ab, ba = digest_lockstep(load_shipped(**env))
     d2, _, _ = digest_lockstep(load_shipped(**env))

@@ -244,11 +244,13 @@ def test_the_runner_does_not_declare_a_drive_it_did_not_check(tmp_path, monkeypa
     env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
                     extra_env={key: "1.9"})
     assert env[key] == "1.9" and "SKYW_TXGAIN_CHAIN" not in env
-    assert _refused(**_sim_env_from(env)).code == 3
     # the entry can declare its own drive
-    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+    own = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
                     extra_env={key: "1.9", "SKYW_TXGAIN_CHAIN": "rig"})
-    assert env["SKYW_TXGAIN_CHAIN"] == "rig"
+    assert own["SKYW_TXGAIN_CHAIN"] == "rig"
+    # (last: loading the simulator rewrites this process's environment)
+    assert _refused(**_sim_env_from(env)).code == 3
+    assert load_sim(**_sim_env_from(own)).TX_CHAIN == "rig"
 
 
 def test_the_runner_never_judges_its_own_shell_by_the_simulators_rule(tmp_path, monkeypatch):
@@ -265,7 +267,8 @@ def test_the_runner_never_judges_its_own_shell_by_the_simulators_rule(tmp_path, 
                                   "SIM_ATTEN_SCHEDULE": "0:5,12:0"}})
     assert env["TXGAIN"] == "1.19" and env["SIM_TX_CHAIN"] == "legacy"
     rows = list(csv.DictReader(open(tmp_path / "row.csv")))
-    assert len(rows) == 1 and rows[0]["tx_chain"] == "legacy"
+    # the row is written, and carries the schedule's hold value (the parser ran)
+    assert len(rows) == 1 and float(rows[0]["atten_db"]) == 12.0
 
 
 def test_the_runner_does_not_import_the_simulator():

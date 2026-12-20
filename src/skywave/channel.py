@@ -58,6 +58,12 @@ def _apply_env(env):
     os.environ.update({k: str(v) for k, v in env.items()})
 
 
+def cs_chain(cfg):
+    """The transmit chain `cfg` resolves to, by the one rule (skywave.txchain)."""
+    from skywave import txchain
+    return txchain.resolve_tx_chain(cfg.to_env())
+
+
 class Channel:
     """One direction (A->B) of the channel simulator, configured in-process from a
     ChannelConfig. `process(block)` runs one NSAMP-int16 interleaved block through it."""
@@ -68,6 +74,16 @@ class Channel:
         try:
             cs = importlib.reload(_cs)           # module globals now reflect cfg
         except SystemExit as e:                  # e.g. an invalid ALC preset (import-time)
+            if e.code == 3:
+                # channel_sim's drive check (GAIN_CHAIN). Its message, on stderr,
+                # names an environment variable; this route sets that variable
+                # from the config, so name the field.
+                raise ChannelConfigError(
+                    f"channel_sim refused the drive: gain / gain_a / gain_b other "
+                    f"than 1 on the {cs_chain(cfg)} transmit chain needs "
+                    f"ChannelConfig(gain_chain=\"{cs_chain(cfg)}\"), which says the "
+                    f"drive was chosen for that chain (or tx_chain=\"legacy\"); "
+                    f"details on stderr")
             raise ChannelConfigError(f"channel_sim rejected the config at load: {e}")
         self._cs = cs
         eff = cs.build_channel_effects()         # the SAME builder the subprocess uses

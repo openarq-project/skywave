@@ -1584,12 +1584,23 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         require_txgain_or_die(modem, env)          # a pinned gain must name its chain
     _require_station_gains_declared(gain_chain, env)   # and so must a per-station one
     # The simulator makes the same demand of whoever starts it (channel_sim,
-    # GAIN_CHAIN): a drive on a non-legacy chain must be declared for it. Every
-    # drive this cell carries has passed the checks above for `gain_chain`, so
-    # the runner says so to the simulator, which inherits this environment
-    # through the adapter. Legacy needs no declaration and gets none.
-    if gain_chain != "legacy":
+    # GAIN_CHAIN): a drive on a non-legacy chain must be declared for it. The
+    # drives this cell carries so far have passed the checks above for
+    # `gain_chain`, so the runner says so to the simulator, which inherits this
+    # environment through the adapter. Two cases get NO declaration from here:
+    #   * a legacy cell. Legacy needs none, and one left in the shell for
+    #     another chain must not travel with a legacy gain: if the adapter's own
+    #     environment then made the simulator run that chain, it would take the
+    #     legacy number as declared.
+    #   * a cell whose adapter entry sets a drive itself (extra_env is applied
+    #     last, below, and was never checked). The entry declares its own drive
+    #     (SKYW_TXGAIN_CHAIN beside it), or the simulator refuses it.
+    _own_drive = [k for k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B")
+                  if k in cfg["extra_env"]]
+    if gain_chain != "legacy" and not _own_drive:
         env["SKYW_TXGAIN_CHAIN"] = gain_chain
+    else:
+        env.pop("SKYW_TXGAIN_CHAIN", None)
     # Optional cell label, folded into the log/npstats basename: two cells that differ
     # only by `env` (e.g. moderate s4000 with and without T/R jitter) would otherwise
     # write the SAME files and silently clobber each other's logs and stats.
@@ -1865,7 +1876,9 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
         # A stepped schedule: the row carries its HOLD value (the last segment,
         # where a transfer spends its tail) and the transitions are ground truth
         # in the sim log. The cell's label names the arm.
-        from skywave.channel_sim import parse_atten_schedule
+        # not from channel_sim: importing that module here would run the
+        # simulator's configuration checks against the runner's shell
+        from skywave.atten_schedule import parse_atten_schedule
         atten_db = parse_atten_schedule(sched)[-1][0]
     if atten_db:
         snr = round(snr - atten_db, 1)

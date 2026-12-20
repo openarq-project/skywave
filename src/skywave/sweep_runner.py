@@ -382,6 +382,24 @@ def _require_station_gains_declared(chain, env=None):
         f"SIM_TX_CHAIN=legacy or remove the per-station drive.")
 
 
+def _entry_drives(extra_env):
+    """The drives an adapter registry entry's extra_env sets for itself, as
+    `KEY=value` text: a drive key whose value is neither empty nor unity. A value
+    that is not a number counts (the simulator will say what is wrong with it)."""
+    found = []
+    for k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B"):
+        v = str(extra_env.get(k, "")).strip()
+        if not v:
+            continue
+        try:
+            if float(v) == 1.0:
+                continue
+        except ValueError:
+            pass
+        found.append(f"{k}={v}")
+    return found
+
+
 def txgain_path(modem, env=None):
     """The equal-PEP calibration file for `modem` under the transmit chain `env`
     selects: results/<modem>_txgain.txt for legacy (the historical name), and
@@ -1594,13 +1612,25 @@ def run_cell(modem, cell, rep, writer, fcsv, tag):
     #     legacy number as declared.
     #   * a cell whose adapter entry sets a drive itself (extra_env is applied
     #     last, below, and was never checked). The entry declares its own drive
-    #     (SKYW_TXGAIN_CHAIN beside it), or the simulator refuses it.
-    _own_drive = [k for k in ("TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B")
-                  if k in cfg["extra_env"]]
+    #     (SKYW_TXGAIN_CHAIN beside it), or the simulator refuses it. An entry
+    #     key that is empty or unity is no drive of the entry's own (an empty
+    #     SIM_TXGAIN_B switches a profile's reverse drive off): the cell's other
+    #     drives are the checked ones, and the declaration stays.
+    _own_drive = _entry_drives(cfg["extra_env"])
     if gain_chain != "legacy" and not _own_drive:
         env["SKYW_TXGAIN_CHAIN"] = gain_chain
     else:
         env.pop("SKYW_TXGAIN_CHAIN", None)
+        said = str(cfg["extra_env"].get("SKYW_TXGAIN_CHAIN", "")).strip().lower()
+        if gain_chain != "legacy" and said != gain_chain:
+            # The simulator will refuse this cell and say "set SKYW_TXGAIN_CHAIN".
+            # In the shell that does nothing here, so say where it goes.
+            print(f"sweep_runner: [{modem}] the adapter entry's extra_env sets "
+                  f"{' and '.join(_own_drive)}, a drive the runner did not check and "
+                  f"does not declare. On the {gain_chain} transmit chain the simulator "
+                  f"refuses it unless that entry's extra_env also carries "
+                  f"SKYW_TXGAIN_CHAIN={gain_chain} (a declaration in the shell does "
+                  f"not cover an entry's drive).", flush=True)
     # Optional cell label, folded into the log/npstats basename: two cells that differ
     # only by `env` (e.g. moderate s4000 with and without T/R jitter) would otherwise
     # write the SAME files and silently clobber each other's logs and stats.

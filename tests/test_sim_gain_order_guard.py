@@ -120,12 +120,20 @@ def test_a_profile_drive_is_a_drive(tmp_path, capsys):
     with pytest.raises(SystemExit) as ei:
         _load_bare(SIM_PROFILE=str(prof))
     assert ei.value.code == 3
-    assert "TXGAIN=1.5" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    # the drive is named as the profile's, not as a variable the caller could unset
+    assert "TXGAIN=1.5" in said and f"SIM_PROFILE={prof}" in said and "[tx] drive" in said
     prof.write_text('[meta]\nname = "weak"\n[reverse]\ndrive = 0.4\n')
     with pytest.raises(SystemExit) as ei:
         _load_bare(SIM_PROFILE=str(prof))
     assert ei.value.code == 3
-    assert "SIM_TXGAIN_B=0.4" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "SIM_TXGAIN_B=0.4" in said and "[reverse] drive" in said
+    # a drive the caller set is not blamed on the profile
+    with pytest.raises(SystemExit):
+        _load_bare(SIM_PROFILE=str(prof), SIM_TXGAIN_B="0.7")
+    said = capsys.readouterr().err
+    assert "SIM_TXGAIN_B=0.7" in said and "[reverse] drive" not in said
     cs = _load_bare(SIM_PROFILE=str(prof), SKYW_TXGAIN_CHAIN="rig")
     assert cs.GAIN_A == 1.0 and cs.GAIN_B == 0.4
 
@@ -155,10 +163,14 @@ class _FakePopen:
         return 0
 
 
-def _cell_env(tmp_path, monkeypatch, gain_file, gain, cell=None):
+def _cell_env(tmp_path, monkeypatch, gain_file, gain, cell=None, extra_env=None):
     """The environment sweep_runner.run_cell hands the adapter (which the
-    simulator inherits through bench_pipes.launch_channel_sim)."""
+    simulator inherits through bench_pipes.launch_channel_sim). `extra_env` is
+    what an adapter registry entry adds for its modem, applied last."""
     seen = {}
+    if extra_env is not None:
+        cfg = dict(sweep_runner.resolve_adapter("loopback"), extra_env=dict(extra_env))
+        monkeypatch.setattr(sweep_runner, "resolve_adapter", lambda *a, **k: cfg)
     monkeypatch.setattr(sweep_runner, "LOGDIR", str(tmp_path))
     monkeypatch.setattr(sweep_runner, "BENCH_ROOT", str(tmp_path))
     (tmp_path / "results").mkdir(exist_ok=True)
@@ -209,10 +221,66 @@ def test_a_legacy_cell_gets_no_declaration_and_runs(tmp_path, monkeypatch):
     assert cs.TX_CHAIN == "legacy" and cs.GAIN == 1.638
 
 
+def test_a_leftover_declaration_does_not_reach_a_legacy_cell(tmp_path, monkeypatch):
+    """A shell that still has SKYW_TXGAIN_CHAIN=rig and no pinned gain passes the
+    runner's checks. The legacy cell's drive is the legacy file's, so the cell
+    must not carry a rig declaration: if anything later made the simulator run
+    rig (an adapter's own environment), it would take the legacy gain as declared."""
+    for k in ("TXGAIN", "SIM_TX_CHAIN", "EQUAL_GAIN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SKYW_TXGAIN_CHAIN", "rig")
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.txt", "1.638",
+                    cell={"env": {"SIM_TX_CHAIN": "legacy"}})
+    assert env["TXGAIN"] == "1.638" and "SKYW_TXGAIN_CHAIN" not in env
+
+
+@pytest.mark.parametrize("key", ["TXGAIN", "SIM_TXGAIN_A", "SIM_TXGAIN_B"])
+def test_the_runner_does_not_declare_a_drive_it_did_not_check(tmp_path, monkeypatch, key):
+    """An adapter registry entry's extra_env is applied after the runner's checks.
+    A drive it sets was never checked, so the runner must not declare it: the
+    simulator then refuses it unless the entry declares it itself."""
+    for k in ("TXGAIN", "SKYW_TXGAIN_CHAIN", "SIM_TX_CHAIN", "EQUAL_GAIN"):
+        monkeypatch.delenv(k, raising=False)
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+                    extra_env={key: "1.9"})
+    assert env[key] == "1.9" and "SKYW_TXGAIN_CHAIN" not in env
+    assert _refused(**_sim_env_from(env)).code == 3
+    # the entry can declare its own drive
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.rig.txt", "1.3297",
+                    extra_env={key: "1.9", "SKYW_TXGAIN_CHAIN": "rig"})
+    assert env["SKYW_TXGAIN_CHAIN"] == "rig"
+
+
+def test_the_runner_never_judges_its_own_shell_by_the_simulators_rule(tmp_path, monkeypatch):
+    """The runner allows a pinned, undeclared TXGAIN when every cell runs legacy.
+    Building the row for a cell with an attenuation schedule used to import the
+    simulator module into the RUNNER's process, where the module reads the
+    shell (default chain rig, TXGAIN pinned, nothing declared) and would refuse
+    it: exit 3 after the cell had run, the row lost."""
+    for k in ("SKYW_TXGAIN_CHAIN", "SIM_TX_CHAIN", "EQUAL_GAIN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TXGAIN", "1.19")
+    env = _cell_env(tmp_path, monkeypatch, "loopback_txgain.txt", "1.638",
+                    cell={"env": {"SIM_TX_CHAIN": "legacy",
+                                  "SIM_ATTEN_SCHEDULE": "0:5,12:0"}})
+    assert env["TXGAIN"] == "1.19" and env["SIM_TX_CHAIN"] == "legacy"
+    rows = list(csv.DictReader(open(tmp_path / "row.csv")))
+    assert len(rows) == 1 and rows[0]["tx_chain"] == "legacy"
+
+
+def test_the_runner_does_not_import_the_simulator():
+    """sweep_runner must not import channel_sim: the module reads its settings
+    from the importing process's environment, and refuses some."""
+    import re
+    src = open(sweep_runner.__file__).read()
+    assert not re.search(r"^\s*(from skywave\.channel_sim import|from skywave import [^\n]*"
+                         r"\bchannel_sim\b|import skywave\.channel_sim)", src, re.M)
+
+
 # --------------------------------------------------- the launcher makes it a stop
 
-def _real_sim_env(tmp_path, **extra):
-    return dict(SIM_TRANSPORT="sock", SIM_SOCK_DIR=str(tmp_path / "s"),
+def _real_sim_env(tmp_path, sock_dir, **extra):
+    return dict(SIM_TRANSPORT="sock", SIM_SOCK_DIR=sock_dir,
                 SIM_SOCK_ACCEPT_S="2", SIM_LOG=str(tmp_path / "sim.log"),
                 SIM_PTT="0", **extra)
 
@@ -235,13 +303,13 @@ def _kill(p):
         pass
 
 
-def test_launcher_stops_on_the_simulators_refusal(tmp_path, monkeypatch, capsys):
+def test_launcher_stops_on_the_simulators_refusal(tmp_path, sock_dir, monkeypatch, capsys):
     """A real simulator, started the way every adapter and direct driver starts
     it, with a legacy-style gain and no declaration: the launcher exits 3 and
     quotes the simulator, instead of returning a dead channel."""
     _clean_parent_env(monkeypatch)
     with pytest.raises(SystemExit) as ei:
-        p = bench_pipes.launch_channel_sim(_real_sim_env(tmp_path, TXGAIN="1.638"))
+        p = bench_pipes.launch_channel_sim(_real_sim_env(tmp_path, sock_dir, TXGAIN="1.638"))
         _kill(p)
     assert ei.value.code == 3
     out = capsys.readouterr().out
@@ -249,10 +317,10 @@ def test_launcher_stops_on_the_simulators_refusal(tmp_path, monkeypatch, capsys)
     assert "TXGAIN=1.638" in out
 
 
-def test_launcher_runs_a_declared_drive(tmp_path, monkeypatch):
+def test_launcher_runs_a_declared_drive(tmp_path, sock_dir, monkeypatch):
     _clean_parent_env(monkeypatch)
     p = bench_pipes.launch_channel_sim(_real_sim_env(
-        tmp_path, TXGAIN="1.638", SKYW_TXGAIN_CHAIN="rig"))
+        tmp_path, sock_dir, TXGAIN="1.638", SKYW_TXGAIN_CHAIN="rig"))
     try:
         p.wait(60)                           # no station connects: the accept times out
     finally:
@@ -286,7 +354,9 @@ def test_in_process_channel_refuses_and_accepts():
     from skywave.channel_config import ChannelConfig
     with pytest.raises(ChannelConfigError) as ei:
         Channel(ChannelConfig(gain=1.638))
-    assert "3" in str(ei.value)
+    # the in-process route cannot set the variable (Channel clears it): the
+    # error names the field that does
+    assert "gain_chain" in str(ei.value) and "rig" in str(ei.value)
     Channel(ChannelConfig(gain=1.638, gain_chain="rig"))
     # a declaration does not outlive the config that made it
     with pytest.raises(ChannelConfigError):

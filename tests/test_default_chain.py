@@ -667,7 +667,10 @@ def test_main_refuses_the_older_corpus_before_it_writes_anything(tmp_path, monke
     monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, old, "t"])
     with pytest.raises(SystemExit) as ei:
         sr.main()
-    assert "generation 8" in str(ei.value)
+    # the generation rule's words, not the 2026-12-17 check's (which also said
+    # "generation 8" and offered SIM_TX_CHAIN as the way on)
+    assert "generation 8" in str(ei.value) and "no setting continues" in str(ei.value)
+    assert "SIM_TX_CHAIN" not in str(ei.value)
     assert open(old, "rb").read() == before
     assert not os.path.exists(old + ".manifest.json")
     fresh = str(tmp_path / "fresh.csv")

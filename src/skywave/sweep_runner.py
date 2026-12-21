@@ -1347,11 +1347,21 @@ def require_txgain_for_cells(modem, cells):
 
 def _row_generation(row):
     """A row's harness generation as an int, or None when it does not say one
-    (blank, a cut-short line, or a value that is no finite number)."""
+    (blank, or a value that is no whole finite number)."""
     try:
-        return int(float(str(row.get("rig_gen") or "").strip()))
+        v = float(str(row.get("rig_gen") or "").strip())
+        return int(v) if v.is_integer() else None
     except (ValueError, OverflowError):
         return None
+
+
+def _whole_row(row):
+    """Whether a DictReader row has exactly the header's fields. A killed
+    campaign leaves a cut-short last line; before open_corpus ended such a
+    line itself, the next resume appended a whole row onto it, and the merged
+    line has too many fields with every value in the wrong column. Neither
+    kind says anything that can be trusted."""
+    return None not in row and None not in row.values()
 
 
 def refuse_other_generation(out):
@@ -1359,41 +1369,47 @@ def refuse_other_generation(out):
     generation, older or newer, whatever chain its rows ran or this run names.
 
     RIG_GEN ties a row to the harness that produced it (rig_version), and a
-    file is one corpus. A campaign resumed after the tree moved to a new
-    generation would otherwise put new rows after the old ones: each row
-    labelled correctly, the file no longer one instrument's. Nothing continues
+    corpus file is one generation's. A campaign resumed after the tree moved
+    to a new generation would otherwise put new rows after the old ones: each
+    row labelled correctly, the file no longer one corpus. Nothing continues
     such a file, so the message offers no setting: a new file is the way on.
 
-    Rows that say no generation (blank, a killed campaign's cut-short last
-    line, a value that is no number) are skipped. A file whose header has no
-    rig_gen column at all is refused once it holds a row: its rows cannot say
-    which harness produced them. A missing, empty or header-only file passes."""
+    Rows that say no generation are skipped: a blank value, a value that is no
+    whole number, and a line that does not have the header's field count (a
+    killed campaign's cut-short last line, or a row an older runner merged
+    onto one). A file that is not empty and whose header has no rig_gen column
+    is refused, rows or not: every skywave header has had the column, so this
+    is not a file the runner can keep one generation in. A missing or empty
+    file passes, and so does a header of the current kind with no rows. A file
+    that cannot be read is refused with the reason, never a traceback."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         return
-    seen, n_rows = {}, 0
-    with open(out, newline="", errors="replace") as f:
-        rd = csv.DictReader(f)
-        has_col = "rig_gen" in (rd.fieldnames or [])
-        for r in rd:
-            n_rows += 1
-            gen = _row_generation(r)
-            if gen is not None:
-                seen[gen] = seen.get(gen, 0) + 1
+    seen = {}
+    try:
+        with open(out, newline="", errors="replace") as f:
+            rd = csv.DictReader(f)
+            has_col = "rig_gen" in (rd.fieldnames or [])
+            for r in rd:
+                gen = _row_generation(r) if _whole_row(r) else None
+                if gen is not None:
+                    seen[gen] = seen.get(gen, 0) + 1
+    except (OSError, csv.Error) as e:
+        raise SystemExit(
+            f"sweep_runner: cannot read {out} to check its harness generation "
+            f"({type(e).__name__}: {e}). Write to a new file.")
     if not has_col:
-        if n_rows:
-            raise SystemExit(
-                f"sweep_runner: {out} holds {n_rows} row(s) and has no rig_gen "
-                f"column, so its rows do not say which harness generation produced "
-                f"them. This skywave is generation {RIG_GEN} and will not append to "
-                f"it. Write to a new file.")
-        return
+        raise SystemExit(
+            f"sweep_runner: {out} is not empty and its header has no rig_gen "
+            f"column, so its rows cannot say which harness generation produced "
+            f"them. This skywave is generation {RIG_GEN} and will not append to "
+            f"it. Write to a new file.")
     if set(seen) - {RIG_GEN}:
         counts = ", ".join(f"{n} row(s) of generation {g}" for g, n in sorted(seen.items()))
         raise SystemExit(
             f"sweep_runner: {out} holds {counts}, and this skywave is generation "
-            f"{RIG_GEN}. A corpus file is one harness generation (rig_version: the "
-            f"generation is the instrument that produced a row), and no setting "
-            f"continues a file across generations. Write to a new file.")
+            f"{RIG_GEN}. A corpus file is one harness generation (rig_version), "
+            f"and no setting continues a file across generations. Write to a "
+            f"new file.")
 
 
 def legacy_only_corpus_notes(out, cells):
@@ -1404,9 +1420,9 @@ def legacy_only_corpus_notes(out, cells):
     loud. A file of another generation never gets here: refuse_other_generation
     stops the run first.
 
-    Where the tx_chain column exists, a blank chain is a row that never reached
-    the simulator and is skipped, as is a row with neither a chain nor a
-    generation (the cut-short last line of a killed campaign)."""
+    A blank chain is a row that never reached the simulator and is skipped, as
+    is a line that does not have the header's field count. A file with no
+    tx_chain column gets no note: open_corpus refuses a rig row there."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         return []
     by_default = [c for c in cells
@@ -1414,21 +1430,21 @@ def legacy_only_corpus_notes(out, cells):
     if not by_default:
         return []
     n_legacy, n_other = 0, 0
-    with open(out, newline="", errors="replace") as f:
-        rd = csv.DictReader(f)
-        # The column and "blank = the row never reached the simulator" arrived
-        # together (during generation 8). So a blank chain is a legacy row only in
-        # a file started before the column; where the column exists, a blank is a
-        # row that never ran and says nothing about the corpus.
-        has_col = "tx_chain" in (rd.fieldnames or [])
-        for r in rd:
-            chain = str(r.get("tx_chain") or "").strip().lower()
-            if not chain and (has_col or _row_generation(r) is None):
-                continue              # never ran, or a truncated / foreign line
-            if chain == "legacy" or not chain:
-                n_legacy += 1
-            else:
-                n_other += 1
+    try:
+        with open(out, newline="", errors="replace") as f:
+            rd = csv.DictReader(f)
+            if "tx_chain" not in (rd.fieldnames or []):
+                return []
+            for r in rd:
+                chain = str(r.get("tx_chain") or "").strip().lower()
+                if not chain or not _whole_row(r):
+                    continue
+                if chain == "legacy":
+                    n_legacy += 1
+                else:
+                    n_other += 1
+    except (OSError, csv.Error):
+        return []                     # refuse_other_generation has spoken, or will
     if n_legacy and not n_other:
         return [f"sweep_runner: WARNING {out} holds only legacy-chain rows, and "
                 f"{len(by_default)} cell(s) of this run name no chain and run rig: "
@@ -1471,6 +1487,18 @@ def tx_chain_summary(cells):
     return lines + warn
 
 
+def _end_cut_short_line(out, fcsv):
+    """A killed campaign can leave a last line with no line end. The next row
+    appended would join it: one line with too many fields, and both rows lost
+    to every reader. End that line first, so the fragment stays a short line of
+    its own and the new row is whole."""
+    with open(out, "rb") as f:
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) not in (b"\n", b"\r"):
+            fcsv.write("\r\n")
+            fcsv.flush()
+
+
 def open_corpus(out, cols, required=()):
     """Open the corpus CSV for append and return (file, DictWriter).
 
@@ -1500,8 +1528,11 @@ def open_corpus(out, cols, required=()):
                   f"appending in ITS format (dropping {', '.join(missing) or 'nothing'}"
                   ") so the file stays rectangular", flush=True)
             fcsv = open(out, "a", newline="")
+            _end_cut_short_line(out, fcsv)
             return fcsv, csv.DictWriter(fcsv, fieldnames=have, extrasaction="ignore")
     fcsv = open(out, "a", newline="")
+    if not new:
+        _end_cut_short_line(out, fcsv)
     writer = csv.DictWriter(fcsv, fieldnames=cols)
     if new:
         writer.writeheader(); fcsv.flush()

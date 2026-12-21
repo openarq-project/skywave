@@ -37,5 +37,12 @@ NOT comparable across this boundary unless both name the chain: filter on the
 `tx_chain` column, which every row since the knob existed carries, not on rig_gen
 alone. A spec written before gen 9 whose arm relied on "unset = legacy" runs rig
 on a gen-9 tree: name the chain in such a spec.
+
+One corpus file, one generation (2026-12-21): sweep_runner refuses to append
+to a corpus file that holds a row of another RIG_GEN, older or newer, whatever
+chain is named. So a bump of RIG_GEN ends every existing corpus file: a
+campaign resumed after it writes to new files. This holds for FM-port and
+compliance rows too: they are the same instrument in gen 8 and gen 9, and
+their rows still carry the generation of the tree that wrote them.
 """
 RIG_GEN = 9

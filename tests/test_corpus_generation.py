@@ -96,13 +96,14 @@ def test_one_row_of_another_generation_among_many_is_enough(tmp_path, monkeypatc
 
 def test_how_the_generation_is_read(tmp_path, monkeypatch):
     """A float string is its integer. A cut-short last line, a blank value, a
-    value that is no finite number and bytes that are not UTF-8 are rows that
-    say nothing: never a refusal by themselves, never a traceback."""
+    value that is no whole finite number and bytes that are not UTF-8 are rows
+    that say nothing: never a refusal by themselves, never a traceback."""
     sr = _sr(monkeypatch, tmp_path)
     p = _corpus(tmp_path / "g.csv", [{"rig_gen": f"{RIG_GEN}.0", "tx_chain": "rig"},
                                      {"rig_gen": "", "tx_chain": ""},
                                      {"rig_gen": "inf", "tx_chain": "rig"},
                                      {"rig_gen": "nan", "tx_chain": "rig"},
+                                     {"rig_gen": f"{RIG_GEN - 1}.5", "tx_chain": "rig"},
                                      {"rig_gen": "nine", "tx_chain": "rig"}])
     with open(p, "a") as f:
         f.write("vara,sw,0")                        # a killed campaign's last line
@@ -115,17 +116,78 @@ def test_how_the_generation_is_read(tmp_path, monkeypatch):
         sr.refuse_other_generation(p)
 
 
-def test_a_file_with_rows_and_no_generation_column_is_refused(tmp_path, monkeypatch):
+def test_a_file_whose_header_has_no_generation_column_is_refused(tmp_path, monkeypatch):
     """Rows that cannot say which harness produced them are not this
-    generation's rows. A header alone (nothing recorded yet) passes."""
+    generation's rows. Every skywave header has had the column, so the same
+    holds for such a header with no rows yet, and for a file that starts with
+    a data line: the runner would append in that file's format, write rows
+    with no generation, and refuse its own file at the next resume."""
     sr = _sr(monkeypatch, tmp_path)
-    p = _corpus(tmp_path / "pre.csv", [{"tx_chain": "legacy"}], drop={"rig_gen"})
+    for name, rows in (("pre.csv", [{"tx_chain": "legacy"}]), ("prehdr.csv", [])):
+        p = _corpus(tmp_path / name, rows, drop={"rig_gen"})
+        with pytest.raises(SystemExit) as ei:
+            sr.refuse_other_generation(p)
+        msg = str(ei.value)
+        assert name in msg and "no rig_gen column" in msg and "new file" in msg
+    (tmp_path / "foreign.csv").write_text("vara,sw,0,1,2\n")
+    with pytest.raises(SystemExit):
+        sr.refuse_other_generation(str(tmp_path / "foreign.csv"))
+
+
+def test_a_resume_over_a_cut_short_last_line_is_not_refused(tmp_path, monkeypatch):
+    """Found in review: a killed campaign leaves `vara,sw,0` with no line end.
+    The first resume appended a whole row onto it; the merged line had two
+    fields too many, its rig_gen column held the new row's `rc`, and the next
+    resume refused the runner's own file as "generation 0"."""
+    sr = _sr(monkeypatch, tmp_path)
+    g = str(RIG_GEN)
+    whole = dict.fromkeys(COLUMNS, "") | {"modem": "vara", "status": "ok", "rig_gen": g,
+                                          "tx_chain": "rig", "rc": "0", "elapsed": "30"}
+    # (a) a line merged by a runner from before the fix: skipped, not judged
+    p = _corpus(tmp_path / "merged.csv", [{"rig_gen": g, "tx_chain": "rig"}])
+    with open(p, "a", newline="") as f:
+        f.write("vara,sw,0")
+        csv.DictWriter(f, COLUMNS).writerow(whole)
+    assert sr.refuse_other_generation(p) is None
+    assert sr.legacy_only_corpus_notes(p, [{"sigma": 0}]) == []
+    # (b) open_corpus now ends the cut-short line, so the appended row is whole
+    p = _corpus(tmp_path / "cut.csv", [{"rig_gen": g, "tx_chain": "rig"}])
+    with open(p, "a") as f:
+        f.write("vara,sw,0")
+    fcsv, writer = sr.open_corpus(p, COLUMNS)
+    writer.writerow(whole)
+    fcsv.close()
+    rows = list(csv.DictReader(open(p, newline="")))
+    assert [r["rig_gen"] for r in rows] == [g, None, g]      # the fragment is a short line
+    assert rows[-1]["rc"] == "0" and None not in rows[-1]
+    assert sr.refuse_other_generation(p) is None
+    # a file that already ends in a line end gets no blank line
+    fcsv, writer = sr.open_corpus(p, COLUMNS)
+    writer.writerow(whole)
+    fcsv.close()
+    assert len(list(csv.DictReader(open(p, newline="")))) == 4
+    assert b"\r\n\r\n" not in open(p, "rb").read()
+
+
+def test_a_file_that_cannot_be_read_is_a_refusal_not_a_traceback(tmp_path, monkeypatch):
+    """Found in review: the check reads every row on every run, so a field over
+    the csv module's limit (a line cut inside a quote, then many rows) became a
+    traceback for runs that never read the file before."""
+    sr = _sr(monkeypatch, tmp_path)
+    p = _corpus(tmp_path / "big.csv", [{"rig_gen": str(RIG_GEN), "tx_chain": "rig"}])
+    with open(p, "a") as f:
+        f.write('vara,"' + "x" * (csv.field_size_limit() + 10) + "\n")
     with pytest.raises(SystemExit) as ei:
         sr.refuse_other_generation(p)
     msg = str(ei.value)
-    assert "pre.csv" in msg and "no rig_gen column" in msg and "new file" in msg
-    assert sr.refuse_other_generation(
-        _corpus(tmp_path / "prehdr.csv", [], drop={"rig_gen"})) is None
+    assert "big.csv" in msg and "cannot read" in msg and "new file" in msg
+    assert sr.legacy_only_corpus_notes(p, [{"sigma": 0}]) == []
+    d = tmp_path / "adir.csv"
+    d.mkdir()
+    (d / "x").write_text("x")
+    with pytest.raises(SystemExit) as ei:
+        sr.refuse_other_generation(str(d))
+    assert "cannot read" in str(ei.value)
 
 
 def _main_env(sr, monkeypatch, tmp_path):
@@ -155,10 +217,14 @@ def test_main_refuses_before_it_runs_or_writes_anything(tmp_path, monkeypatch, n
                   [{"rig_gen": str(RIG_GEN - 1), "tx_chain": named or "legacy"}])
     before = open(old, "rb").read()
     monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, old, "t"])
+    opened = []
+    monkeypatch.setattr(sr, "open_corpus", lambda *a, **k: opened.append(a))
     with pytest.raises(SystemExit) as ei:
         sr.main()
-    assert f"generation {RIG_GEN - 1}" in str(ei.value)
-    assert ran == []
+    msg = str(ei.value)
+    assert f"generation {RIG_GEN - 1}" in msg and "no setting continues" in msg
+    assert "SIM_TX_CHAIN" not in msg               # the older check's way past
+    assert ran == [] and opened == []              # stopped before the file is opened
     assert open(old, "rb").read() == before
     assert not os.path.exists(old + ".manifest.json")
 
@@ -200,7 +266,8 @@ def test_the_command_exits_1_with_the_reason_on_stderr(tmp_path):
     old = _corpus(tmp_path / "old.csv", [{"rig_gen": str(RIG_GEN - 1), "tx_chain": "rig"}])
     before = open(old, "rb").read()
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("SIM_", "SKYW_")) and k not in ("TXGAIN", "EQUAL_GAIN")}
+           if not k.startswith(("SIM_", "SKYW_"))
+           and k not in ("TXGAIN", "EQUAL_GAIN", "BENCH_ADAPTERS")}
     env.update(PYTHONPATH=SRC, BENCH_ROOT=str(tmp_path), PYTHONDONTWRITEBYTECODE="1")
     p = subprocess.run([sys.executable, "-m", "skywave.sweep_runner", "loopback",
                         str(spec), old, "t"], env=env, capture_output=True, text=True,

@@ -672,15 +672,20 @@ One corpus file is one harness generation (since 2026-12-21). Before it runs a
 cell or writes a byte, the runner reads the `rig_gen` of every row already in
 the output file and stops (exit status 1) if any row is of another generation
 than the tree's, older or newer, whatever chain the rows ran and whatever
-chain the run names. The same holds for a file with rows and no `rig_gen`
-column. No setting continues such a file: a campaign resumed after the tree
+chain the run names. No setting continues such a file: a campaign resumed after the tree
 moved to a new generation writes to a new file. (From 2026-12-17 until then
 only one case was refused, a cell that ran `rig` by default after legacy rows
 recorded before RIG_GEN 9, and naming the chain was the way past it. That put
 rows of two generations in one file, which a consumer that takes one
-generation per corpus then rejects.) Rows that say no generation (a blank
-value, the cut-short last line of a killed campaign) are skipped, and a
-missing, empty or header-only file passes.
+generation per corpus then rejects.) Rows that say no generation are skipped:
+a blank value, and a line that does not have the header's field count (the
+cut-short last line of a killed campaign, or a row an older runner appended
+onto one; the runner now ends such a line before it appends). A missing or
+empty file passes, and so does a current header with no rows. A file whose
+header has no `rig_gen` column, or that cannot be read, is refused. The rule
+covers FM-port and compliance rows as well, although those runs are the same
+instrument in generations 8 and 9: a row carries the generation of the tree
+that wrote it.
 
 A launcher that is not the runner gets one check from the simulator itself: a
 station drive other than 1.0 on a chain other than `legacy` must be declared for

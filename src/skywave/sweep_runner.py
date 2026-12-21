@@ -1345,37 +1345,75 @@ def require_txgain_for_cells(modem, cells):
     return by_chain
 
 
-# The generation at which a run that names no chain stopped meaning legacy.
-DEFAULT_CHAIN_GEN = 9
+def _row_generation(row):
+    """A row's harness generation as an int, or None when it does not say one
+    (blank, a cut-short line, or a value that is no finite number)."""
+    try:
+        return int(float(str(row.get("rig_gen") or "").strip()))
+    except (ValueError, OverflowError):
+        return None
 
 
-def refuse_default_chain_on_older_corpus(out, cells):
-    """Refuse to append to a corpus whose rows ran legacy before RIG_GEN 9 when
-    a cell's chain is rig only because no chain was named. A campaign resumed
-    with its old command line would otherwise put rig rows after its legacy
-    rows: each row labelled correctly, the corpus mixed without a word. Naming
-    the chain (either one, in the cell, the shell or a profile) is the caller's
-    word and passes; so does a new file.
+def refuse_other_generation(out):
+    """Refuse to append to a corpus file that holds a row of another harness
+    generation, older or newer, whatever chain its rows ran or this run names.
 
-    What counts is the chain the old rows RAN: `tx_chain` legacy, or any row of
-    a file whose header has no tx_chain column (it was started before the
-    column, when every run was legacy). Rows of that generation that named rig
-    are continued by a default-rig cell and are not refused. Where the column
-    exists, a blank chain is a row that never reached the simulator and is
-    skipped, as is a row with neither a chain nor a generation (the cut-short
-    last line of a killed campaign).
+    RIG_GEN ties a row to the harness that produced it (rig_version), and a
+    file is one corpus. A campaign resumed after the tree moved to a new
+    generation would otherwise put new rows after the old ones: each row
+    labelled correctly, the file no longer one instrument's. Nothing continues
+    such a file, so the message offers no setting: a new file is the way on.
 
-    Returns warning lines for the caller to print. One case gets a warning and
-    not a refusal: a corpus of generation 9 or later that holds legacy rows and
-    no rig row (legacy was named, or they are FM rows). That is not the
-    generation boundary, but a default-rig cell is about to make it mixed."""
+    Rows that say no generation (blank, a killed campaign's cut-short last
+    line, a value that is no number) are skipped. A file whose header has no
+    rig_gen column at all is refused once it holds a row: its rows cannot say
+    which harness produced them. A missing, empty or header-only file passes."""
+    if not os.path.exists(out) or os.path.getsize(out) == 0:
+        return
+    seen, n_rows = {}, 0
+    with open(out, newline="", errors="replace") as f:
+        rd = csv.DictReader(f)
+        has_col = "rig_gen" in (rd.fieldnames or [])
+        for r in rd:
+            n_rows += 1
+            gen = _row_generation(r)
+            if gen is not None:
+                seen[gen] = seen.get(gen, 0) + 1
+    if not has_col:
+        if n_rows:
+            raise SystemExit(
+                f"sweep_runner: {out} holds {n_rows} row(s) and has no rig_gen "
+                f"column, so its rows do not say which harness generation produced "
+                f"them. This skywave is generation {RIG_GEN} and will not append to "
+                f"it. Write to a new file.")
+        return
+    if set(seen) - {RIG_GEN}:
+        counts = ", ".join(f"{n} row(s) of generation {g}" for g, n in sorted(seen.items()))
+        raise SystemExit(
+            f"sweep_runner: {out} holds {counts}, and this skywave is generation "
+            f"{RIG_GEN}. A corpus file is one harness generation (rig_version: the "
+            f"generation is the instrument that produced a row), and no setting "
+            f"continues a file across generations. Write to a new file.")
+
+
+def legacy_only_corpus_notes(out, cells):
+    """Warning lines for a corpus of THIS generation that holds legacy rows and
+    no rig row (legacy was named, or they are FM rows), when a cell of this run
+    is rig only because no chain was named: the file is about to become mixed.
+    Not refused, since the tx_chain column tells the rows apart, but said out
+    loud. A file of another generation never gets here: refuse_other_generation
+    stops the run first.
+
+    Where the tx_chain column exists, a blank chain is a row that never reached
+    the simulator and is skipped, as is a row with neither a chain nor a
+    generation (the cut-short last line of a killed campaign)."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         return []
     by_default = [c for c in cells
                   if tx_chain_source(cell_env(c)) == ("rig", "default")]
     if not by_default:
         return []
-    old_legacy, n_legacy, n_other = set(), 0, 0
+    n_legacy, n_other = 0, 0
     with open(out, newline="", errors="replace") as f:
         rd = csv.DictReader(f)
         # The column and "blank = the row never reached the simulator" arrived
@@ -1385,33 +1423,12 @@ def refuse_default_chain_on_older_corpus(out, cells):
         has_col = "tx_chain" in (rd.fieldnames or [])
         for r in rd:
             chain = str(r.get("tx_chain") or "").strip().lower()
-            try:
-                gen = int(float(str(r.get("rig_gen") or "").strip()))
-            except (ValueError, OverflowError):
-                gen = None
-            if not chain and (has_col or gen is None):
+            if not chain and (has_col or _row_generation(r) is None):
                 continue              # never ran, or a truncated / foreign line
-            before = gen is not None and gen < DEFAULT_CHAIN_GEN
             if chain == "legacy" or not chain:
                 n_legacy += 1
-                if before:
-                    old_legacy.add(gen)
             else:
                 n_other += 1
-    if old_legacy:
-        # Without the column a rig row could not be told from the rows around it,
-        # and open_corpus refuses one: only legacy, or a new file, can proceed.
-        ways = ("SIM_TX_CHAIN=legacy continues the corpus on the chain its rows ran; "
-                + ("SIM_TX_CHAIN=rig mixes the two on purpose (the tx_chain column "
-                   "tells them apart); or write to a new file." if has_col else
-                   "for rig, write to a new file (this one has no tx_chain column "
-                   "to tell the rows apart)."))
-        raise SystemExit(
-            f"sweep_runner: {out} holds legacy-chain rows from harness generation "
-            f"{', '.join(map(str, sorted(old_legacy)))}, when a run that named no "
-            f"transmit chain ran legacy. {len(by_default)} cell(s) of this run name "
-            f"no chain and would append rig rows to them. Say which is meant: "
-            + ways)
     if n_legacy and not n_other:
         return [f"sweep_runner: WARNING {out} holds only legacy-chain rows, and "
                 f"{len(by_default)} cell(s) of this run name no chain and run rig: "
@@ -2035,8 +2052,12 @@ def main():
     # A cell may pick its own transmit chain through `env`, and each chain has its
     # own calibration file. Check every chain the cells run NOW: the per-cell check
     # in modem_txgain is the backstop, not the place to find out at cell 40.
+    # One corpus file, one harness generation. Before the gain-file gate: a
+    # resumed campaign is told about its file first, not sent to calibrate for
+    # rows it cannot add.
+    refuse_other_generation(out)
     by_chain = require_txgain_for_cells(modem, cells)
-    corpus_notes = refuse_default_chain_on_older_corpus(out, cells)
+    corpus_notes = legacy_only_corpus_notes(out, cells)
     # Basename-collision fail-fast (owner review, FRINGE campaign, 2026-07-26): a cell
     # list where two (cell, rep) pairs agree on tag/sigma/watterson/payload/rep but
     # differ only by an unlabeled knob (atten_db was the case that surfaced this) write

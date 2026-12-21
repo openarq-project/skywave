@@ -432,10 +432,12 @@ def test_messages_say_where_the_chain_came_from(tmp_path, monkeypatch):
     assert "rig.toml" in msg and "the default when no" not in msg
 
 
-def test_default_chain_run_will_not_extend_a_corpus_from_before_the_switch(tmp_path, monkeypatch):
+def test_no_run_extends_a_corpus_from_before_the_switch(tmp_path, monkeypatch):
     """A campaign resumed with its old command line would append rig rows after
-    its legacy rows. The rows would be labelled correctly and the corpus would be
-    mixed without a word. Refused unless the chain is named."""
+    its legacy rows. The first rule (2026-12-17) refused that only when the
+    chain was not named, and offered naming it as the way on. Since 2026-12-21
+    the generation itself is the rule: no run extends a file of another
+    generation, named chain or not (tests/test_corpus_generation.py)."""
     sr = _spec_env(monkeypatch, tmp_path)
     import csv
     from skywave.results_schema import COLUMNS
@@ -445,16 +447,12 @@ def test_default_chain_run_will_not_extend_a_corpus_from_before_the_switch(tmp_p
         w.writeheader()
         w.writerow(dict.fromkeys(COLUMNS, "") | {"modem": "vara", "rig_gen": "8",
                                                  "tx_chain": "legacy", "status": "ok"})
-    unnamed = [{"sigma": 0}]
     with pytest.raises(SystemExit) as ei:
-        sr.refuse_default_chain_on_older_corpus(str(out), unnamed)
+        sr.refuse_other_generation(str(out))
     msg = str(ei.value)
-    assert "old.csv" in msg and "SIM_TX_CHAIN=legacy" in msg and "SIM_TX_CHAIN=rig" in msg
-    # naming the chain, either one, is the caller's word: allowed
-    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_TX_CHAIN": "rig"}}])
-    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_TX_CHAIN": "legacy"}}])
-    # an FM cell resolves to legacy by the rule: the same instrument as the old rows
-    sr.refuse_default_chain_on_older_corpus(str(out), [{"sigma": 0, "env": {"SIM_FM_PORT": "micspk"}}])
+    assert "old.csv" in msg and "generation 8" in msg and "new file" in msg
+    # naming the chain was the way past the first rule; the message no longer offers it
+    assert "SIM_TX_CHAIN" not in msg
     # a corpus of this generation, a new file and an empty file are not refused
     new = tmp_path / "new.csv"
     with open(new, "w", newline="") as f:
@@ -462,10 +460,10 @@ def test_default_chain_run_will_not_extend_a_corpus_from_before_the_switch(tmp_p
         w.writeheader()
         w.writerow(dict.fromkeys(COLUMNS, "") | {"modem": "vara", "rig_gen": "9",
                                                  "tx_chain": "rig", "status": "ok"})
-    sr.refuse_default_chain_on_older_corpus(str(new), unnamed)
-    sr.refuse_default_chain_on_older_corpus(str(tmp_path / "absent.csv"), unnamed)
+    sr.refuse_other_generation(str(new))
+    sr.refuse_other_generation(str(tmp_path / "absent.csv"))
     (tmp_path / "empty.csv").write_text("")
-    sr.refuse_default_chain_on_older_corpus(str(tmp_path / "empty.csv"), unnamed)
+    sr.refuse_other_generation(str(tmp_path / "empty.csv"))
 
 
 def test_per_station_gain_on_a_rig_cell_must_name_its_chain(tmp_path, monkeypatch):
@@ -548,32 +546,31 @@ def _corpus(path, rows):
     return str(path)
 
 
-def test_older_corpus_check_reads_the_chain_the_rows_ran(tmp_path, monkeypatch):
-    """The first version looked at rig_gen alone. It refused a gen-8 corpus whose
-    rows had NAMED rig, refused on a truncated last row and on rig_gen written as
-    9.0, and crashed on a file that is not UTF-8."""
+def test_older_corpus_check_reads_the_generation_not_the_chain(tmp_path, monkeypatch):
+    """History: the first version looked at rig_gen alone, then (sixth review) at
+    the chain the rows RAN, so that a gen-8 corpus whose rows had named rig could
+    be continued. Since 2026-12-21 that corpus is refused as well: its rows are
+    another generation's. What stays from those reviews is how a row is read: a
+    truncated last row, rig_gen written as 9.0 and a file that is not UTF-8 are
+    never a refusal or a traceback by themselves."""
     sr = _spec_env(monkeypatch, tmp_path)
-    unnamed = [{"sigma": 0}]
-    refuse = sr.refuse_default_chain_on_older_corpus
-    # gen-8 rows that named rig: the resumed run continues the same chain
-    assert refuse(_corpus(tmp_path / "g8rig.csv", [{"rig_gen": "8", "tx_chain": "rig"}]),
-                  unnamed) == []
-    # gen-8 legacy rows, and rows from before the column existed: refused
-    for rows in ([{"rig_gen": "8", "tx_chain": "legacy"}],
+    refuse = sr.refuse_other_generation
+    for rows in ([{"rig_gen": "8", "tx_chain": "rig"}],
+                 [{"rig_gen": "8", "tx_chain": "legacy"}],
                  [{"rig_gen": "8.0", "tx_chain": "legacy"}]):
         with pytest.raises(SystemExit):
-            refuse(_corpus(tmp_path / "old.csv", rows), unnamed)
+            refuse(_corpus(tmp_path / "old.csv", rows))
     # a generation-9 corpus, with rig_gen as a float string and a cut-short last row
     p = _corpus(tmp_path / "g9.csv", [{"rig_gen": "9.0", "tx_chain": "rig"}])
     with open(p, "a") as f:
         f.write("vara,sw,0")                                  # a killed campaign's last line
-    assert refuse(p, unnamed) == []
+    assert refuse(p) is None
     # bytes that are not UTF-8: a refusal or a pass, never a traceback
     with open(p, "ab") as f:
         f.write(b"\n\xff\xfe broken\n")
-    assert refuse(p, unnamed) == []
+    assert refuse(p) is None
     # a header and nothing else
-    assert refuse(_corpus(tmp_path / "hdr.csv", []), unnamed) == []
+    assert refuse(_corpus(tmp_path / "hdr.csv", [])) is None
 
 
 def test_default_rig_cell_after_only_legacy_rows_is_announced(tmp_path, monkeypatch):
@@ -582,12 +579,12 @@ def test_default_rig_cell_after_only_legacy_rows_is_announced(tmp_path, monkeypa
     boundary, so not refused, but said out loud."""
     sr = _spec_env(monkeypatch, tmp_path)
     p = _corpus(tmp_path / "g9leg.csv", [{"rig_gen": "9", "tx_chain": "legacy"}])
-    notes = sr.refuse_default_chain_on_older_corpus(p, [{"sigma": 0}])
+    notes = sr.legacy_only_corpus_notes(p, [{"sigma": 0}])
     assert len(notes) == 1 and "WARNING" in notes[0] and "legacy" in notes[0]
     # once the corpus holds rig rows too, it is a mixed corpus by design: silent
     p = _corpus(tmp_path / "g9mix.csv", [{"rig_gen": "9", "tx_chain": "legacy"},
                                          {"rig_gen": "9", "tx_chain": "rig"}])
-    assert sr.refuse_default_chain_on_older_corpus(p, [{"sigma": 0}]) == []
+    assert sr.legacy_only_corpus_notes(p, [{"sigma": 0}]) == []
 
 
 def test_station_drive_declaration_is_checked_both_ways(tmp_path, monkeypatch):
@@ -705,33 +702,33 @@ def _corpus_without(path, drop, rows):
 def test_blank_chain_in_a_file_with_the_column_is_a_row_that_never_ran(tmp_path, monkeypatch):
     """The column and the rule "blank = the row never reached the simulator" came
     in together, during generation 8. So a blank chain means legacy only in a file
-    whose header has no tx_chain column. Read as legacy everywhere, one failed row
-    in a generation-8 rig corpus refused the resume and advised SIM_TX_CHAIN=legacy,
-    which would have appended legacy rows to a rig corpus."""
+    whose header has no tx_chain column. Read as legacy everywhere, a failed row
+    counted as a legacy row. Since 2026-12-21 only the within-generation note
+    reads the chain (a file of another generation is refused before it)."""
     sr = _spec_env(monkeypatch, tmp_path)
     unnamed = [{"sigma": 0}]
-    refuse = sr.refuse_default_chain_on_older_corpus
-    p = _corpus(tmp_path / "g8.csv", [{"rig_gen": "8", "tx_chain": "rig"},
-                                      {"rig_gen": "8", "tx_chain": "", "status": "fail_connect"},
-                                      {"rig_gen": "8", "tx_chain": "rig"}])
-    assert refuse(p, unnamed) == []
-    # and a failed row does not hide the legacy-only warning on a generation-9 file
+    notes = sr.legacy_only_corpus_notes
+    # a failed row among rig rows is not a legacy row: no note
+    p = _corpus(tmp_path / "rig.csv", [{"rig_gen": "9", "tx_chain": "rig"},
+                                       {"rig_gen": "9", "tx_chain": "", "status": "fail_connect"},
+                                       {"rig_gen": "9", "tx_chain": "rig"}])
+    assert notes(p, unnamed) == []
+    # and a failed row does not hide the legacy-only warning
     p = _corpus(tmp_path / "g9.csv", [{"rig_gen": "9", "tx_chain": "legacy"},
                                       {"rig_gen": "9", "tx_chain": ""}])
-    assert len(refuse(p, unnamed)) == 1
-    # a file from before the column: every row ran legacy
+    assert len(notes(p, unnamed)) == 1
+    # a file from before the column: refused for its generation, and the message
+    # offers no chain to name (naming rig could not work on such a file anyway)
     p = _corpus_without(tmp_path / "pre.csv", {"tx_chain"}, [{"rig_gen": "7"}])
     with pytest.raises(SystemExit) as ei:
-        refuse(p, unnamed)
+        sr.refuse_other_generation(p)
     msg = str(ei.value)
-    # naming rig cannot work on such a file (open_corpus refuses it for want of
-    # the column), so the message must not offer it
-    assert "SIM_TX_CHAIN=legacy" in msg and "new file" in msg
-    assert "SIM_TX_CHAIN=rig" not in msg and "tx_chain column tells" not in msg
+    assert "new file" in msg and "SIM_TX_CHAIN" not in msg
     # a value that is not a finite number is not a traceback
     p = _corpus(tmp_path / "inf.csv", [{"rig_gen": "inf", "tx_chain": "rig"},
                                        {"rig_gen": "nan", "tx_chain": "rig"}])
-    assert refuse(p, unnamed) == []
+    assert sr.refuse_other_generation(p) is None
+    assert notes(p, unnamed) == []
 
 
 def test_calibration_command_clears_a_shell_station_drive(tmp_path, monkeypatch):

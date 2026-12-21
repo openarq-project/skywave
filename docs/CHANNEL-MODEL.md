@@ -661,12 +661,26 @@ meaning `legacy` runs `rig` on a RIG_GEN 9 tree, so such a spec must name the
 chain. The runner helps in three ways. At the start of a run it prints the
 chain each group of cells resolved to and why, with a warning for a cell whose
 label says legacy but which runs `rig` by default. It refuses to append to a
-corpus file that holds legacy-chain rows recorded before RIG_GEN 9 when a cell
-is `rig` only because no chain was named; naming either chain, or writing to a
-new file, proceeds (a file started before the `tx_chain` column existed takes
-only `legacy` rows: `rig` rows need a new file). And it checks the gain files
-of the chains the cells run, not of the shell's own chain, so a spec whose
-cells are all FM cells or all name `legacy` needs no `rig` calibration.
+corpus file that holds a row of another harness generation (see below), and
+within a generation it warns when a file that holds only `legacy` rows is
+about to get `rig` rows from a cell that names no chain. And it checks the
+gain files of the chains the cells run, not of the shell's own chain, so a
+spec whose cells are all FM cells or all name `legacy` needs no `rig`
+calibration.
+
+One corpus file is one harness generation (since 2026-12-21). Before it runs a
+cell or writes a byte, the runner reads the `rig_gen` of every row already in
+the output file and stops (exit status 1) if any row is of another generation
+than the tree's, older or newer, whatever chain the rows ran and whatever
+chain the run names. The same holds for a file with rows and no `rig_gen`
+column. No setting continues such a file: a campaign resumed after the tree
+moved to a new generation writes to a new file. (From 2026-12-17 until then
+only one case was refused, a cell that ran `rig` by default after legacy rows
+recorded before RIG_GEN 9, and naming the chain was the way past it. That put
+rows of two generations in one file, which a consumer that takes one
+generation per corpus then rejects.) Rows that say no generation (a blank
+value, the cut-short last line of a killed campaign) are skipped, and a
+missing, empty or header-only file passes.
 
 A launcher that is not the runner gets one check from the simulator itself: a
 station drive other than 1.0 on a chain other than `legacy` must be declared for

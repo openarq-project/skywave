@@ -164,9 +164,63 @@ def test_a_resume_over_a_cut_short_last_line_is_not_refused(tmp_path, monkeypatc
     # a file that already ends in a line end gets no blank line
     fcsv, writer = sr.open_corpus(p, COLUMNS)
     writer.writerow(whole)
+    writer.writerow(whole)
     fcsv.close()
-    assert len(list(csv.DictReader(open(p, newline="")))) == 4
+    assert len(list(csv.DictReader(open(p, newline="")))) == 5
     assert b"\r\n\r\n" not in open(p, "rb").read()
+
+
+def test_a_cut_short_line_is_read_for_what_it_has(tmp_path, monkeypatch):
+    """Found in the re-read: skipping every line that lacks the header's field
+    count also skipped a last line cut AFTER its rig_gen column, whose fields
+    all sit in their own columns. Only a line with too many fields (a merged
+    one) is unreadable."""
+    sr = _sr(monkeypatch, tmp_path)
+    g = str(RIG_GEN)
+    i = COLUMNS.index("rig_gen")
+    cut = [""] * (i + 3)                       # cut two fields after rig_gen
+    cut[0], cut[i] = "vara", str(RIG_GEN - 1)
+    p = _corpus(tmp_path / "late.csv", [{"rig_gen": g, "tx_chain": "rig"}])
+    with open(p, "a") as f:
+        f.write(",".join(cut))
+    with pytest.raises(SystemExit) as ei:
+        sr.refuse_other_generation(p)
+    assert f"1 row(s) of generation {RIG_GEN - 1}" in str(ei.value)
+    # the same line with this generation's number passes
+    cut[i] = g
+    p = _corpus(tmp_path / "late9.csv", [{"rig_gen": g, "tx_chain": "rig"}])
+    with open(p, "a") as f:
+        f.write(",".join(cut))
+    assert sr.refuse_other_generation(p) is None
+
+
+def test_a_run_refused_after_the_file_is_opened_leaves_it_as_it_was(tmp_path, monkeypatch):
+    """Found in the re-read: the first fix ended a cut-short line when the file
+    was OPENED, so a run refused later (an adapter's exit 3 inside run_cell is
+    a SystemExit) had already written a line end into the corpus. The line is
+    ended at the first row written, not before."""
+    from test_sweep_spec import _write_spec
+    sr = _sr(monkeypatch, tmp_path)
+    _main_env(sr, monkeypatch, tmp_path)
+    (tmp_path / "results" / "loopback_txgain.rig.txt").write_text("1.2\n")
+    spec = _write_spec(tmp_path, [{"sigma": 0, "payload": 512, "reps": 1}])
+    p = _corpus(tmp_path / "cut.csv", [{"rig_gen": str(RIG_GEN), "tx_chain": "rig"}])
+    with open(p, "a") as f:
+        f.write("vara,sw,0")
+    before = open(p, "rb").read()
+
+    def refused(*a, **k):
+        raise SystemExit("sweep_runner: the adapter refused to run this cell (exit 3)")
+    monkeypatch.setattr(sr, "run_cell", refused)
+    monkeypatch.setattr(sys, "argv", ["sweep_runner", "loopback", spec, p, "t"])
+    with pytest.raises(SystemExit) as ei:
+        sr.main()
+    assert "adapter refused" in str(ei.value)
+    assert open(p, "rb").read() == before
+    # and opening without writing a row changes nothing either
+    fcsv, writer = sr.open_corpus(p, COLUMNS)
+    fcsv.close()
+    assert open(p, "rb").read() == before
 
 
 def test_a_file_that_cannot_be_read_is_a_refusal_not_a_traceback(tmp_path, monkeypatch):

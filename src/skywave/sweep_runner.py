@@ -1355,13 +1355,14 @@ def _row_generation(row):
         return None
 
 
-def _whole_row(row):
-    """Whether a DictReader row has exactly the header's fields. A killed
-    campaign leaves a cut-short last line; before open_corpus ended such a
-    line itself, the next resume appended a whole row onto it, and the merged
-    line has too many fields with every value in the wrong column. Neither
-    kind says anything that can be trusted."""
-    return None not in row and None not in row.values()
+def _merged_row(row):
+    """Whether a DictReader row has MORE fields than the header. A killed
+    campaign can leave a last line with no line end; a runner from before
+    2026-12-21 appended the next row onto it, and in the merged line every
+    value past the join sits in the wrong column. Such a line is not read. A
+    line that is only short (the cut-short line itself) keeps its fields in
+    their own columns and is read for what it has."""
+    return None in row
 
 
 def refuse_other_generation(out):
@@ -1374,14 +1375,15 @@ def refuse_other_generation(out):
     row labelled correctly, the file no longer one corpus. Nothing continues
     such a file, so the message offers no setting: a new file is the way on.
 
-    Rows that say no generation are skipped: a blank value, a value that is no
-    whole number, and a line that does not have the header's field count (a
-    killed campaign's cut-short last line, or a row an older runner merged
-    onto one). A file that is not empty and whose header has no rig_gen column
-    is refused, rows or not: every skywave header has had the column, so this
-    is not a file the runner can keep one generation in. A missing or empty
-    file passes, and so does a header of the current kind with no rows. A file
-    that cannot be read is refused with the reason, never a traceback."""
+    Rows that say no generation are skipped: a blank value (a killed
+    campaign's last line, cut short before that column, has none), a value
+    that is no whole number, and a line with more fields than the header (a
+    row an older runner merged onto a cut-short line). A file that is not
+    empty and whose header has no rig_gen column is refused, rows or not:
+    every skywave header has had the column, so this is not a file the runner
+    can keep one generation in. A missing or empty file passes, and so does a
+    header with the column and no rows. A file that cannot be read is refused
+    with the reason, never a traceback."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         return
     seen = {}
@@ -1390,7 +1392,7 @@ def refuse_other_generation(out):
             rd = csv.DictReader(f)
             has_col = "rig_gen" in (rd.fieldnames or [])
             for r in rd:
-                gen = _row_generation(r) if _whole_row(r) else None
+                gen = None if _merged_row(r) else _row_generation(r)
                 if gen is not None:
                     seen[gen] = seen.get(gen, 0) + 1
     except (OSError, csv.Error) as e:
@@ -1421,8 +1423,8 @@ def legacy_only_corpus_notes(out, cells):
     stops the run first.
 
     A blank chain is a row that never reached the simulator and is skipped, as
-    is a line that does not have the header's field count. A file with no
-    tx_chain column gets no note: open_corpus refuses a rig row there."""
+    is a line with more fields than the header. A file with no tx_chain column
+    gets no note: open_corpus refuses a rig row there."""
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         return []
     by_default = [c for c in cells
@@ -1437,7 +1439,7 @@ def legacy_only_corpus_notes(out, cells):
                 return []
             for r in rd:
                 chain = str(r.get("tx_chain") or "").strip().lower()
-                if not chain or not _whole_row(r):
+                if not chain or _merged_row(r):
                     continue
                 if chain == "legacy":
                     n_legacy += 1
@@ -1487,16 +1489,29 @@ def tx_chain_summary(cells):
     return lines + warn
 
 
-def _end_cut_short_line(out, fcsv):
-    """A killed campaign can leave a last line with no line end. The next row
-    appended would join it: one line with too many fields, and both rows lost
-    to every reader. End that line first, so the fragment stays a short line of
-    its own and the new row is whole."""
-    with open(out, "rb") as f:
-        f.seek(-1, os.SEEK_END)
-        if f.read(1) not in (b"\n", b"\r"):
-            fcsv.write("\r\n")
-            fcsv.flush()
+class _CorpusWriter(csv.DictWriter):
+    """The corpus writer. Before the FIRST row it writes into a file that was
+    already there, it ends a last line that has no line end: a killed campaign
+    can leave one, and the row appended would join it (one line with too many
+    fields, the new row lost to every reader). The fragment stays a short line
+    of its own. Done at the first row and not when the file is opened, so a
+    run that is refused before it writes a row leaves the file byte for byte
+    as it was. (A line cut inside a quoted field cannot be mended this way:
+    the quote stays open and takes the next row with it.)"""
+
+    def __init__(self, f, fieldnames, path=None, existing=False, **kw):
+        super().__init__(f, fieldnames=fieldnames, **kw)
+        self._file, self._path, self._check = f, path, existing
+
+    def writerow(self, row):
+        if self._check:
+            self._check = False
+            with open(self._path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                cut = f.read(1) not in (b"\n", b"\r")
+            if cut:
+                self._file.write("\r\n")
+        return super().writerow(row)
 
 
 def open_corpus(out, cols, required=()):
@@ -1528,12 +1543,10 @@ def open_corpus(out, cols, required=()):
                   f"appending in ITS format (dropping {', '.join(missing) or 'nothing'}"
                   ") so the file stays rectangular", flush=True)
             fcsv = open(out, "a", newline="")
-            _end_cut_short_line(out, fcsv)
-            return fcsv, csv.DictWriter(fcsv, fieldnames=have, extrasaction="ignore")
+            return fcsv, _CorpusWriter(fcsv, have, path=out, existing=True,
+                                       extrasaction="ignore")
     fcsv = open(out, "a", newline="")
-    if not new:
-        _end_cut_short_line(out, fcsv)
-    writer = csv.DictWriter(fcsv, fieldnames=cols)
+    writer = _CorpusWriter(fcsv, cols, path=out, existing=not new)
     if new:
         writer.writeheader(); fcsv.flush()
     return fcsv, writer

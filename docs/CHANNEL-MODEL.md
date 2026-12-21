@@ -678,10 +678,11 @@ only one case was refused, a cell that ran `rig` by default after legacy rows
 recorded before RIG_GEN 9, and naming the chain was the way past it. That put
 rows of two generations in one file, which a consumer that takes one
 generation per corpus then rejects.) Rows that say no generation are skipped:
-a blank value, and a line that does not have the header's field count (the
-cut-short last line of a killed campaign, or a row an older runner appended
-onto one; the runner now ends such a line before it appends). A missing or
-empty file passes, and so does a current header with no rows. A file whose
+a blank value (the cut-short last line of a killed campaign has none unless
+it was cut after that column), and a line with more fields than the header (a
+row an older runner appended onto such a line; the runner now ends the line
+before the first row it appends). A missing or empty file passes, and so does
+a header that has the column and no rows. A file whose
 header has no `rig_gen` column, or that cannot be read, is refused. The rule
 covers FM-port and compliance rows as well, although those runs are the same
 instrument in generations 8 and 9: a row carries the generation of the tree
